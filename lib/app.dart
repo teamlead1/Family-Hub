@@ -43,16 +43,17 @@ class _RootGate extends ConsumerWidget {
     // If a tapped notification targets a specific circle, switch to it.
     final pendingTarget = ref.watch(pendingNotificationRouteProvider);
     if (pendingTarget != null) {
-      final selectedId = ref.read(selectedCircleIdProvider);
+      final selectedId = ref.read(activeCircleIdProvider);
       if (selectedId != pendingTarget.circleId) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          ref.read(selectedCircleIdProvider.notifier).state =
-              pendingTarget.circleId;
+          ref
+              .read(activeCircleIdProvider.notifier)
+              .setCircleId(pendingTarget.circleId);
         });
       }
     }
 
-    final circlesAsync = ref.watch(myCirclesProvider);
+    final circlesAsync = ref.watch(userCirclesProvider);
     return circlesAsync.when(
       loading: () => const Scaffold(
         body: Center(child: CircularProgressIndicator()),
@@ -70,7 +71,7 @@ class _RootGate extends ConsumerWidget {
                 ),
                 const SizedBox(height: 16),
                 FilledButton(
-                  onPressed: () => ref.invalidate(myCirclesProvider),
+                  onPressed: () => ref.invalidate(userCirclesProvider),
                   child: const Text('Retry'),
                 ),
               ],

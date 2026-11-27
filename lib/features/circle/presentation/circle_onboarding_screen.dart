@@ -39,8 +39,8 @@ class _CircleOnboardingScreenState
     try {
       final circle =
           await ref.read(circleRepositoryProvider).createCircle(name);
-      ref.read(selectedCircleIdProvider.notifier).state = circle.id;
-      ref.invalidate(myCirclesProvider);
+      await ref.read(activeCircleIdProvider.notifier).setCircleId(circle.id);
+      ref.invalidate(userCirclesProvider);
     } catch (e) {
       _showMessage(e.toString());
     } finally {
@@ -59,8 +59,8 @@ class _CircleOnboardingScreenState
     try {
       final circle =
           await ref.read(circleRepositoryProvider).joinCircleByCode(code);
-      ref.read(selectedCircleIdProvider.notifier).state = circle.id;
-      ref.invalidate(myCirclesProvider);
+      await ref.read(activeCircleIdProvider.notifier).setCircleId(circle.id);
+      ref.invalidate(userCirclesProvider);
     } catch (e) {
       _showMessage(e.toString());
     } finally {

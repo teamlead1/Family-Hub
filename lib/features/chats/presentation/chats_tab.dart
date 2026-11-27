@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
@@ -126,10 +127,9 @@ class ChatsTab extends ConsumerWidget {
                         'Start a private conversation',
                     timestamp: lastDm?.createdAt,
                     unreadCount: unreadDm,
-                    leading: CircleAvatar(
-                      child: Text(
-                        displayName.characters.first.toUpperCase(),
-                      ),
+                    leading: UserAvatar(
+                      displayName: displayName,
+                      avatarUrl: member.profile.avatarUrl,
                     ),
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(

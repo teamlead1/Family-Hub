@@ -113,4 +113,23 @@ class CircleRepository {
         .map(CircleMember.fromMap)
         .toList();
   }
+
+  Future<void> removeMember({
+    required String circleId,
+    required String userId,
+  }) async {
+    await _client
+        .from('circle_members')
+        .delete()
+        .eq('circle_id', circleId)
+        .eq('user_id', userId);
+  }
+
+  Future<void> leaveCircle(String circleId) async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) {
+      throw StateError('You must be signed in to leave a circle.');
+    }
+    await removeMember(circleId: circleId, userId: userId);
+  }
 }

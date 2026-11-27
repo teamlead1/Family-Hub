@@ -18,8 +18,22 @@ class LocalCacheService {
 
   static const String boxName = 'family_hub_cache';
   static const int maxCachedMessagesPerCircle = 200;
+  static const String _activeCircleKey = 'active_circle_id';
 
   final Box<dynamic> _box;
+
+  String? getActiveCircleId() {
+    final value = _box.get(_activeCircleKey);
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  Future<void> setActiveCircleId(String? circleId) async {
+    if (circleId == null || circleId.isEmpty) {
+      await _box.delete(_activeCircleKey);
+    } else {
+      await _box.put(_activeCircleKey, circleId);
+    }
+  }
 
   String _messagesKey(String circleId) => 'messages_$circleId';
   String _listItemsKey(String circleId) => 'list_items_$circleId';

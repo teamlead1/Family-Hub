@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
+import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
@@ -211,12 +212,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final members =
         ref.watch(circleMembersProvider(widget.circle.id)).valueOrNull ??
             const [];
-    final memberNames = {
-      for (final m in members)
-        m.userId: m.profile.displayName.isNotEmpty
-            ? m.profile.displayName
-            : 'Member',
-    };
+    final memberMap = {for (final m in members) m.userId: m};
 
     final messagesAsync = ref.watch(circleMessagesStreamProvider(widget.circle.id));
 
@@ -270,12 +266,17 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   itemBuilder: (context, index) {
                     final msg = messages[index];
                     final isMe = msg.senderId == currentUserId;
-                    final senderName = memberNames[msg.senderId] ?? 'Member';
+                    final sender = memberMap[msg.senderId];
+                    final senderName =
+                        (sender?.profile.displayName.isNotEmpty ?? false)
+                            ? sender!.profile.displayName
+                            : 'Member';
                     return _MessageBubble(
                       message: msg,
                       isMe: isMe,
                       showSenderName: widget.peerUserId == null && !isMe,
                       senderName: senderName,
+                      senderAvatarUrl: sender?.profile.avatarUrl,
                     );
                   },
                 );
@@ -331,12 +332,14 @@ class _MessageBubble extends StatelessWidget {
     required this.isMe,
     required this.showSenderName,
     required this.senderName,
+    this.senderAvatarUrl,
   });
 
   final ChatMessage message;
   final bool isMe;
   final bool showSenderName;
   final String senderName;
+  final String? senderAvatarUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -351,70 +354,92 @@ class _MessageBubble extends StatelessWidget {
     final hasImage =
         message.imageUrl != null && message.imageUrl!.trim().isNotEmpty;
 
-    return Align(
-      alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.76,
+    final bubble = Container(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width * (showSenderName ? 0.68 : 0.76),
+      ),
+      decoration: BoxDecoration(
+        color: bubbleColor,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(16),
+          topRight: const Radius.circular(16),
+          bottomLeft: Radius.circular(isMe ? 16 : 4),
+          bottomRight: Radius.circular(isMe ? 4 : 16),
         ),
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(16),
-            topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(isMe ? 16 : 4),
-            bottomRight: Radius.circular(isMe ? 4 : 16),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (showSenderName)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  senderName,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary,
-                  ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showSenderName)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                senderName,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: theme.colorScheme.primary,
                 ),
               ),
-            if (hasImage) ...[
-              _ChatImageThumbnail(storagePath: message.imageUrl!),
-              if (message.content.isNotEmpty) const SizedBox(height: 8),
-            ],
-            if (message.content.isNotEmpty)
-              Text(
-                message.content,
-                style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
-              ),
-            const SizedBox(height: 4),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  timeString,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: textColor.withValues(alpha: 0.7),
-                  ),
-                ),
-                if (isMe) ...[
-                  const SizedBox(width: 4),
-                  Icon(
-                    message.isRead ? Icons.done_all_rounded : Icons.done_rounded,
-                    size: 14,
-                    color: message.isRead
-                        ? theme.colorScheme.primary
-                        : textColor.withValues(alpha: 0.7),
-                  ),
-                ],
-              ],
             ),
+          if (hasImage) ...[
+            _ChatImageThumbnail(storagePath: message.imageUrl!),
+            if (message.content.isNotEmpty) const SizedBox(height: 8),
           ],
-        ),
+          if (message.content.isNotEmpty)
+            Text(
+              message.content,
+              style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
+            ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                timeString,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: textColor.withValues(alpha: 0.7),
+                ),
+              ),
+              if (isMe) ...[
+                const SizedBox(width: 4),
+                Icon(
+                  message.isRead ? Icons.done_all_rounded : Icons.done_rounded,
+                  size: 14,
+                  color: message.isRead
+                      ? theme.colorScheme.primary
+                      : textColor.withValues(alpha: 0.7),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+
+    if (!showSenderName) {
+      return Align(
+        alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+        child: bubble,
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8, bottom: 4),
+            child: UserAvatar(
+              displayName: senderName,
+              avatarUrl: senderAvatarUrl,
+              radius: 14,
+            ),
+          ),
+          Flexible(child: bubble),
+        ],
       ),
     );
   }

@@ -11,19 +11,35 @@ final circleRepositoryProvider = Provider<CircleRepository>((ref) {
   return CircleRepository(ref.watch(supabaseClientProvider));
 });
 
-final myCirclesProvider = FutureProvider<List<Circle>>((ref) async {
+/// Fetches all circles the signed-in user belongs to.
+final userCirclesProvider = FutureProvider<List<Circle>>((ref) async {
   final user = ref.watch(currentUserProvider);
   if (user == null) return const [];
   return ref.watch(circleRepositoryProvider).fetchMyCircles();
 });
 
-final selectedCircleIdProvider = StateProvider<String?>((ref) => null);
+class ActiveCircleIdNotifier extends StateNotifier<String?> {
+  ActiveCircleIdNotifier(this._cache) : super(_cache.getActiveCircleId());
+
+  final LocalCacheService _cache;
+
+  Future<void> setCircleId(String? circleId) async {
+    state = circleId;
+    await _cache.setActiveCircleId(circleId);
+  }
+}
+
+/// Persisted active circle ID across app launches (cleared on sign-out).
+final activeCircleIdProvider =
+    StateNotifierProvider<ActiveCircleIdNotifier, String?>((ref) {
+  return ActiveCircleIdNotifier(ref.watch(localCacheServiceProvider));
+});
 
 final activeCircleProvider = Provider<Circle?>((ref) {
-  final circles = ref.watch(myCirclesProvider).valueOrNull ?? const [];
+  final circles = ref.watch(userCirclesProvider).valueOrNull ?? const [];
   if (circles.isEmpty) return null;
 
-  final selectedId = ref.watch(selectedCircleIdProvider);
+  final selectedId = ref.watch(activeCircleIdProvider);
   if (selectedId != null) {
     for (final c in circles) {
       if (c.id == selectedId) return c;

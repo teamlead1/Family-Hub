@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../domain/profile.dart';
@@ -59,5 +61,49 @@ class AuthRepository {
         .maybeSingle();
     if (data == null) return null;
     return Profile.fromMap(data);
+  }
+
+  Future<Profile> updateProfile({
+    required String displayName,
+    File? avatarFile,
+  }) async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) {
+      throw StateError('You must be signed in to update your profile.');
+    }
+
+    final trimmedName = displayName.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError('Display name cannot be empty.');
+    }
+
+    String? avatarUrl;
+    if (avatarFile != null) {
+      final path = '$userId/avatar.jpg';
+      await _client.storage.from('avatars').upload(
+            path,
+            avatarFile,
+            fileOptions: const FileOptions(
+              contentType: 'image/jpeg',
+              upsert: true,
+            ),
+          );
+      final publicUrl = _client.storage.from('avatars').getPublicUrl(path);
+      avatarUrl = '$publicUrl?v=${DateTime.now().millisecondsSinceEpoch}';
+    }
+
+    final updates = <String, dynamic>{
+      'display_name': trimmedName,
+      'avatar_url': ?avatarUrl,
+    };
+
+    final updated = await _client
+        .from('profiles')
+        .update(updates)
+        .eq('id', userId)
+        .select()
+        .single();
+
+    return Profile.fromMap(updated);
   }
 }
