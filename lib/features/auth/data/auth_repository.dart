@@ -2,9 +2,10 @@ import 'dart:io';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../domain/auth_identifier.dart';
 import '../domain/profile.dart';
 
-/// Handles Supabase authentication and profile lookups.
+/// Handles Supabase authentication (Phone or Email) and profile updates.
 class AuthRepository {
   AuthRepository(this._client);
 
@@ -14,36 +15,87 @@ class AuthRepository {
 
   User? get currentUser => _client.auth.currentUser;
 
-  Future<void> signInWithEmail({
-    required String email,
+  Future<void> signIn({
+    required AuthLoginMethod method,
+    required String identifier,
     required String password,
   }) async {
-    await _client.auth.signInWithPassword(
-      email: email.trim(),
-      password: password,
+    final normalized = AuthIdentifier.normalize(
+      method: method,
+      input: identifier,
     );
+
+    try {
+      await _client.auth.signInWithPassword(
+        email: normalized.supabaseEmail,
+        password: password,
+      );
+    } on AuthException catch (e) {
+      throw AuthException(_mapAuthError(e, method));
+    }
   }
 
-  Future<void> signUpWithEmail({
-    required String email,
+  Future<void> signUp({
+    required AuthLoginMethod method,
+    required String identifier,
     required String password,
     required String displayName,
   }) async {
     final trimmedName = displayName.trim();
-    final response = await _client.auth.signUp(
-      email: email.trim(),
-      password: password,
-      data: {'display_name': trimmedName},
+    final normalized = AuthIdentifier.normalize(
+      method: method,
+      input: identifier,
     );
 
-    // Ensure profile exists with display_name when session is immediately active.
-    final user = response.user;
-    if (user != null && response.session != null) {
-      await _client.from('profiles').upsert({
-        'id': user.id,
-        'display_name': trimmedName,
-      });
+    final metadata = <String, dynamic>{
+      'display_name': trimmedName,
+      if (normalized.phoneE164 != null) 'phone': normalized.phoneE164,
+    };
+
+    try {
+      final response = await _client.auth.signUp(
+        email: normalized.supabaseEmail,
+        password: password,
+        data: metadata,
+      );
+
+      final user = response.user;
+      if (user != null && response.session != null) {
+        await _client.from('profiles').upsert({
+          'id': user.id,
+          'display_name': trimmedName,
+        });
+      }
+    } on AuthException catch (e) {
+      throw AuthException(_mapAuthError(e, method));
     }
+  }
+
+  String _mapAuthError(AuthException e, AuthLoginMethod method) {
+    final lower = e.message.toLowerCase();
+    final isPhone = method == AuthLoginMethod.phone;
+
+    if (lower.contains('invalid login credentials') ||
+        lower.contains('invalid_credentials')) {
+      return isPhone
+          ? 'Invalid phone number or password.'
+          : 'Invalid email or password.';
+    }
+
+    if (lower.contains('already registered') ||
+        lower.contains('user_already_exists')) {
+      return isPhone
+          ? 'This phone number is already registered.'
+          : 'This email is already registered.';
+    }
+
+    if (lower.contains('@familyhub.local')) {
+      return isPhone
+          ? 'Could not sign in with that phone number. Please check and retry.'
+          : e.message.replaceAll(RegExp(r'\S+@familyhub\.local'), 'account');
+    }
+
+    return e.message;
   }
 
   Future<void> signOut({Future<void> Function()? beforeSignOut}) async {
