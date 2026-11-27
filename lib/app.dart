@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/notifications/notification_providers.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/presentation/auth_providers.dart';
 import 'features/auth/presentation/auth_screen.dart';
@@ -14,8 +15,11 @@ class FamilyHubApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final navigatorKey = ref.watch(rootNavigatorKeyProvider);
+
     return MaterialApp(
       title: 'Family Hub',
+      navigatorKey: navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
       home: const _RootGate(),
@@ -31,6 +35,21 @@ class _RootGate extends ConsumerWidget {
     final user = ref.watch(currentUserProvider);
     if (user == null) {
       return const AuthScreen();
+    }
+
+    // Sync FCM token & listeners once per signed-in user.
+    ref.read(notificationServiceProvider).syncForSignedInUser(user.id);
+
+    // If a tapped notification targets a specific circle, switch to it.
+    final pendingTarget = ref.watch(pendingNotificationRouteProvider);
+    if (pendingTarget != null) {
+      final selectedId = ref.read(selectedCircleIdProvider);
+      if (selectedId != pendingTarget.circleId) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          ref.read(selectedCircleIdProvider.notifier).state =
+              pendingTarget.circleId;
+        });
+      }
     }
 
     final circlesAsync = ref.watch(myCirclesProvider);

@@ -12,3 +12,8 @@ final circleMessagesStreamProvider =
     StreamProvider.family<List<ChatMessage>, String>((ref, circleId) {
   return ref.watch(chatRepositoryProvider).watchCircleMessages(circleId);
 });
+
+final signedImageUrlProvider =
+    FutureProvider.family<String, String>((ref, storagePath) {
+  return ref.watch(chatRepositoryProvider).getSignedImageUrl(storagePath);
+});

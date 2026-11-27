@@ -61,7 +61,7 @@ class ChatsTab extends ConsumerWidget {
             children: [
               _ChatListTile(
                 title: 'Family Room',
-                subtitle: roomLast?.content ??
+                subtitle: _messagePreview(roomLast) ??
                     'Group chat for everyone in ${circle.name}',
                 timestamp: roomLast?.createdAt,
                 unreadCount: roomUnread,
@@ -122,7 +122,8 @@ class ChatsTab extends ConsumerWidget {
 
                   return _ChatListTile(
                     title: displayName,
-                    subtitle: lastDm?.content ?? 'Start a private conversation',
+                    subtitle: _messagePreview(lastDm) ??
+                        'Start a private conversation',
                     timestamp: lastDm?.createdAt,
                     unreadCount: unreadDm,
                     leading: CircleAvatar(
@@ -147,6 +148,16 @@ class ChatsTab extends ConsumerWidget {
       },
     );
   }
+}
+
+String? _messagePreview(ChatMessage? message) {
+  if (message == null) return null;
+  final text = message.content.trim();
+  if (text.isNotEmpty) return text;
+  if (message.imageUrl != null && message.imageUrl!.isNotEmpty) {
+    return '📷 Photo';
+  }
+  return null;
 }
 
 class _ChatListTile extends StatelessWidget {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/notifications/notification_providers.dart';
 import '../../auth/presentation/auth_providers.dart';
 import 'circle_providers.dart';
 
@@ -85,7 +86,12 @@ class _CircleOnboardingScreenState
             icon: const Icon(Icons.logout),
             onPressed: _isSubmitting
                 ? null
-                : () => ref.read(authRepositoryProvider).signOut(),
+                : () {
+                    final notif = ref.read(notificationServiceProvider);
+                    ref.read(authRepositoryProvider).signOut(
+                          beforeSignOut: notif.clearTokenForCurrentUser,
+                        );
+                  },
           ),
         ],
       ),

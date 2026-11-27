@@ -1,7 +1,12 @@
+import 'dart:io';
+
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/notifications/notification_providers.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
@@ -28,11 +33,30 @@ class ChatRoomScreen extends ConsumerStatefulWidget {
 class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   final _messageController = TextEditingController();
   final _scrollController = ScrollController();
+  final _imagePicker = ImagePicker();
   final Set<String> _markedIds = {};
   bool _isSending = false;
+  bool _isUploadingImage = false;
+  late final StateController<String?> _activeRoomController;
+  late final String _roomKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _roomKey = '${widget.circle.id}:${widget.peerUserId ?? 'room'}';
+    _activeRoomController = ref.read(activeChatRoomKeyProvider.notifier);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _activeRoomController.state = _roomKey;
+      }
+    });
+  }
 
   @override
   void dispose() {
+    if (_activeRoomController.state == _roomKey) {
+      _activeRoomController.state = null;
+    }
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -71,7 +95,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
   Future<void> _send() async {
     final text = _messageController.text.trim();
-    if (text.isEmpty || _isSending) return;
+    if (text.isEmpty || _isSending || _isUploadingImage) return;
 
     setState(() => _isSending = true);
     _messageController.clear();
@@ -91,6 +115,71 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       );
     } finally {
       if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  Future<void> _showImageSourceSheet() async {
+    if (_isUploadingImage) return;
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Camera'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Gallery'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (source != null) {
+      await _pickAndUploadImage(source);
+    }
+  }
+
+  Future<void> _pickAndUploadImage(ImageSource source) async {
+    final picked = await _imagePicker.pickImage(
+      source: source,
+      maxWidth: 1280,
+      maxHeight: 1280,
+      imageQuality: 75,
+    );
+    if (picked == null || !mounted) return;
+
+    final caption = _messageController.text.trim();
+    if (caption.isNotEmpty) {
+      _messageController.clear();
+    }
+
+    setState(() => _isUploadingImage = true);
+    try {
+      await ref.read(chatRepositoryProvider).uploadAndSendImage(
+            circleId: widget.circle.id,
+            file: File(picked.path),
+            receiverId: widget.peerUserId,
+            caption: caption,
+          );
+      _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      if (caption.isNotEmpty && _messageController.text.isEmpty) {
+        _messageController.text = caption;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to upload image: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isUploadingImage = false);
     }
   }
 
@@ -138,6 +227,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       ),
       body: Column(
         children: [
+          if (_isUploadingImage) const LinearProgressIndicator(minHeight: 3),
           Expanded(
             child: messagesAsync.when(
               loading: () => const Center(child: CircularProgressIndicator()),
@@ -185,9 +275,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              padding: const EdgeInsets.fromLTRB(8, 8, 12, 12),
               child: Row(
                 children: [
+                  IconButton(
+                    tooltip: 'Send photo',
+                    onPressed:
+                        _isUploadingImage ? null : _showImageSourceSheet,
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                  ),
                   Expanded(
                     child: TextField(
                       controller: _messageController,
@@ -206,7 +302,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   ),
                   const SizedBox(width: 8),
                   IconButton.filled(
-                    onPressed: _isSending ? null : _send,
+                    onPressed: (_isSending || _isUploadingImage) ? null : _send,
                     icon: const Icon(Icons.send_rounded),
                   ),
                 ],
@@ -242,12 +338,14 @@ class _MessageBubble extends StatelessWidget {
         ? theme.colorScheme.onPrimaryContainer
         : theme.colorScheme.onSurface;
     final timeString = DateFormat.jm().format(message.createdAt);
+    final hasImage =
+        message.imageUrl != null && message.imageUrl!.trim().isNotEmpty;
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         constraints: BoxConstraints(
           maxWidth: MediaQuery.sizeOf(context).width * 0.76,
         ),
@@ -274,10 +372,15 @@ class _MessageBubble extends StatelessWidget {
                   ),
                 ),
               ),
-            Text(
-              message.content,
-              style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
-            ),
+            if (hasImage) ...[
+              _ChatImageThumbnail(storagePath: message.imageUrl!),
+              if (message.content.isNotEmpty) const SizedBox(height: 8),
+            ],
+            if (message.content.isNotEmpty)
+              Text(
+                message.content,
+                style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
+              ),
             const SizedBox(height: 4),
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -301,6 +404,97 @@ class _MessageBubble extends StatelessWidget {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatImageThumbnail extends ConsumerWidget {
+  const _ChatImageThumbnail({required this.storagePath});
+
+  final String storagePath;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final urlAsync = ref.watch(signedImageUrlProvider(storagePath));
+
+    return urlAsync.when(
+      loading: () => const SizedBox(
+        width: 220,
+        height: 160,
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      ),
+      error: (_, _) => const SizedBox(
+        width: 220,
+        height: 120,
+        child: Center(child: Icon(Icons.broken_image_outlined, size: 36)),
+      ),
+      data: (signedUrl) => GestureDetector(
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => _FullScreenImageViewer(imageUrl: signedUrl),
+          ),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 240, maxHeight: 260),
+            child: CachedNetworkImage(
+              imageUrl: signedUrl,
+              fit: BoxFit.cover,
+              placeholder: (_, _) => const SizedBox(
+                width: 220,
+                height: 160,
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
+              errorWidget: (_, _, _) => const SizedBox(
+                width: 220,
+                height: 120,
+                child: Center(
+                  child: Icon(Icons.broken_image_outlined, size: 36),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FullScreenImageViewer extends StatelessWidget {
+  const _FullScreenImageViewer({required this.imageUrl});
+
+  final String imageUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        leading: IconButton(
+          tooltip: 'Close',
+          icon: const Icon(Icons.close_rounded),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      ),
+      body: Center(
+        child: InteractiveViewer(
+          minScale: 0.5,
+          maxScale: 4.0,
+          child: CachedNetworkImage(
+            imageUrl: imageUrl,
+            fit: BoxFit.contain,
+            placeholder: (_, _) => const CircularProgressIndicator(),
+            errorWidget: (_, _, _) => const Icon(
+              Icons.broken_image_outlined,
+              color: Colors.white70,
+              size: 48,
+            ),
+          ),
         ),
       ),
     );

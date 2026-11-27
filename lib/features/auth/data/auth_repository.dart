@@ -44,7 +44,10 @@ class AuthRepository {
     }
   }
 
-  Future<void> signOut() async {
+  Future<void> signOut({Future<void> Function()? beforeSignOut}) async {
+    if (beforeSignOut != null) {
+      await beforeSignOut();
+    }
     await _client.auth.signOut();
   }
 
