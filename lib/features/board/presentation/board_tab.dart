@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/network/connectivity_providers.dart';
+import '../../../core/widgets/empty_state_view.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/pinned_note.dart';
 import 'board_providers.dart';
@@ -147,7 +148,7 @@ class _BoardTabState extends ConsumerState<BoardTab> {
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _showNoteDialog(),
-        icon: const Icon(Icons.add_rounded),
+        icon: const Icon(Icons.push_pin_outlined),
         label: const Text('Pin Info'),
       ),
       body: Column(
@@ -156,7 +157,7 @@ class _BoardTabState extends ConsumerState<BoardTab> {
             height: 56,
             child: ListView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               children: _categories
                   .map(
                     (cat) => Padding(
@@ -197,19 +198,11 @@ class _BoardTabState extends ConsumerState<BoardTab> {
                         .toList();
 
                 if (filtered.isEmpty) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        'No pinned cards yet.\nTap "Pin Info" to save Wi-Fi passwords, bills, or emergency contacts.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                            ),
-                      ),
-                    ),
+                  return const EmptyStateView(
+                    icon: Icons.push_pin_outlined,
+                    title: 'No pinned cards yet',
+                    subtitle:
+                        'Tap "Pin Info" to save Wi-Fi passwords, bills, or emergency contacts.',
                   );
                 }
 
@@ -218,7 +211,7 @@ class _BoardTabState extends ConsumerState<BoardTab> {
                     ref.invalidate(pinnedNotesProvider(widget.circle.id));
                   },
                   child: ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 88),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 92),
                     itemCount: filtered.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
                     itemBuilder: (context, index) {
@@ -251,53 +244,100 @@ class _PinnedNoteCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
 
+  IconData _categoryIcon(String category) {
+    switch (category) {
+      case 'Wi-Fi':
+        return Icons.wifi_rounded;
+      case 'Bills':
+        return Icons.receipt_long_rounded;
+      case 'Emergency':
+        return Icons.emergency_outlined;
+      default:
+        return Icons.push_pin_outlined;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final updatedLabel = DateFormat.MMMd().add_jm().format(note.updatedAt);
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(18),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Chip(
-                  label: Text(note.category),
-                  visualDensity: VisualDensity.compact,
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _categoryIcon(note.category),
+                        size: 14,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        note.category,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 const Spacer(),
                 IconButton(
                   tooltip: 'Edit',
-                  icon: const Icon(Icons.edit_outlined, size: 20),
+                  icon: Icon(
+                    Icons.edit_outlined,
+                    size: 20,
+                    color: scheme.onSurfaceVariant,
+                  ),
                   onPressed: onEdit,
                 ),
                 IconButton(
                   tooltip: 'Delete',
-                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    size: 20,
+                    color: scheme.onSurfaceVariant,
+                  ),
                   onPressed: onDelete,
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Text(
               note.title,
               style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
+                fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             SelectableText(
               note.body,
-              style: theme.textTheme.bodyMedium,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                height: 1.45,
+                color: scheme.onSurface.withValues(alpha: 0.9),
+              ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Text(
               'Updated $updatedLabel',
               style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ],

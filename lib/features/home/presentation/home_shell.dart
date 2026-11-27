@@ -29,16 +29,6 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _currentIndex = 0;
 
-  Future<void> _copyInviteCode() async {
-    await Clipboard.setData(ClipboardData(text: widget.circle.inviteCode));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Invite code ${widget.circle.inviteCode} copied'),
-      ),
-    );
-  }
-
   Future<void> _signOut() async {
     final notificationService = ref.read(notificationServiceProvider);
     final cache = ref.read(localCacheServiceProvider);
@@ -52,6 +42,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   }
 
   Future<void> _showSwitchCircleSheet() async {
+    HapticFeedback.lightImpact();
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -71,15 +62,28 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                   child: Text(
                     'Switch Circle',
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
+                          fontWeight: FontWeight.w700,
                         ),
                   ),
                 ),
                 ...circles.map((c) {
                   final isActive = c.id == widget.circle.id;
                   return ListTile(
-                    leading: const Icon(Icons.groups_rounded),
-                    title: Text(c.name),
+                    leading: CircleAvatar(
+                      backgroundColor: isActive
+                          ? Theme.of(context).colorScheme.primaryContainer
+                          : Theme.of(context).colorScheme.surfaceContainerHighest,
+                      child: Icon(
+                        Icons.groups_rounded,
+                        color: isActive
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    title: Text(
+                      c.name,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
                     subtitle: Text('Code: ${c.inviteCode}'),
                     trailing: isActive
                         ? Icon(
@@ -90,6 +94,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     onTap: () async {
                       Navigator.pop(sheetContext);
                       if (!isActive) {
+                        HapticFeedback.lightImpact();
                         await ref
                             .read(activeCircleIdProvider.notifier)
                             .setCircleId(c.id);
@@ -206,7 +211,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    const titles = ['Chats', 'Lists', 'Board'];
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final isOnline = ref.watch(isOnlineProvider).valueOrNull ?? true;
     final profile = ref.watch(currentProfileProvider).valueOrNull;
 
@@ -221,32 +227,42 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 16,
         title: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(24),
           onTap: _showSwitchCircleSheet,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        widget.circle.name,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
-                  ],
+                Icon(
+                  Icons.groups_rounded,
+                  size: 18,
+                  color: scheme.primary,
                 ),
-                Text(
-                  '${titles[_currentIndex]} • Code: ${widget.circle.inviteCode}',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    widget.circle.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: scheme.onSurfaceVariant,
                 ),
               ],
             ),
@@ -263,24 +279,16 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             ),
           ),
           IconButton(
-            tooltip: 'Copy Invite Code',
-            icon: const Icon(Icons.copy_rounded),
-            onPressed: _copyInviteCode,
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 4),
-            child: IconButton(
-              tooltip: 'Edit Profile',
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => EditProfileScreen(initialProfile: profile),
-                ),
+            tooltip: 'Profile & Theme',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => EditProfileScreen(initialProfile: profile),
               ),
-              icon: UserAvatar(
-                displayName: profile?.displayName ?? 'Me',
-                avatarUrl: profile?.avatarUrl,
-                radius: 15,
-              ),
+            ),
+            icon: UserAvatar(
+              displayName: profile?.displayName ?? 'Me',
+              avatarUrl: profile?.avatarUrl,
+              radius: 15,
             ),
           ),
           IconButton(
@@ -294,7 +302,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         children: [
           if (!isOnline)
             Material(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              color: scheme.surfaceContainerHighest,
               child: Container(
                 width: double.infinity,
                 padding:
@@ -305,15 +313,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     Icon(
                       Icons.cloud_off_rounded,
                       size: 16,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      color: scheme.onSurfaceVariant,
                     ),
                     const SizedBox(width: 8),
                     Text(
                       'Offline — showing saved data',
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
@@ -333,7 +340,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
-        onDestinationSelected: (index) => setState(() => _currentIndex = index),
+        onDestinationSelected: (index) {
+          HapticFeedback.selectionClick();
+          setState(() => _currentIndex = index);
+        },
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.chat_bubble_outline_rounded),

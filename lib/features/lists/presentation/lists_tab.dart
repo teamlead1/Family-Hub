@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/connectivity_providers.dart';
+import '../../../core/widgets/empty_state_view.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/list_item.dart';
 import 'lists_providers.dart';
@@ -33,6 +35,7 @@ class _ListsTabState extends ConsumerState<ListsTab> {
     final label = _itemController.text.trim();
     if (label.isEmpty || _isAdding) return;
 
+    HapticFeedback.lightImpact();
     setState(() => _isAdding = true);
     _itemController.clear();
     try {
@@ -88,7 +91,10 @@ class _ListsTabState extends ConsumerState<ListsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final itemsAsync = ref.watch(circleListItemsStreamProvider(widget.circle.id));
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final itemsAsync =
+        ref.watch(circleListItemsStreamProvider(widget.circle.id));
 
     return itemsAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
@@ -112,13 +118,18 @@ class _ListsTabState extends ConsumerState<ListsTab> {
             return a.createdAt.compareTo(b.createdAt);
           });
 
+        final completedCount = visibleItems.where((i) => i.isChecked).length;
+        final totalCount = visibleItems.length;
+        final progress = totalCount == 0 ? 0.0 : completedCount / totalCount;
+
         return Column(
           children: [
             SizedBox(
               height: 56,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 children: [
                   ...listNames.map(
                     (name) => Padding(
@@ -139,8 +150,45 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                 ],
               ),
             ),
+            if (totalCount > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '$completedCount of $totalCount completed',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          '${(progress * 100).round()}%',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 6,
+                        backgroundColor: scheme.surfaceContainerHighest,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
               child: Row(
                 children: [
                   Expanded(
@@ -150,10 +198,6 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                       onSubmitted: (_) => _addItem(),
                       decoration: InputDecoration(
                         hintText: 'Add to $_selectedList...',
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
-                        ),
                       ),
                     ),
                   ),
@@ -167,24 +211,23 @@ class _ListsTabState extends ConsumerState<ListsTab> {
             ),
             Expanded(
               child: visibleItems.isEmpty
-                  ? Center(
-                      child: Text(
-                        'No items in $_selectedList yet.',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                            ),
-                      ),
+                  ? EmptyStateView(
+                      icon: Icons.checklist_rounded,
+                      title: '$_selectedList is empty',
+                      subtitle:
+                          'Add items above to share a live checklist with your circle.',
                     )
-                  : ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 16),
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                       itemCount: visibleItems.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
                       itemBuilder: (context, index) {
                         final item = visibleItems[index];
                         return _ChecklistRow(
+                          key: ValueKey(item.id),
                           item: item,
                           onToggle: (checked) async {
+                            HapticFeedback.lightImpact();
                             try {
                               await ref
                                   .read(listsRepositoryProvider)
@@ -234,6 +277,7 @@ class _ListsTabState extends ConsumerState<ListsTab> {
 
 class _ChecklistRow extends StatelessWidget {
   const _ChecklistRow({
+    super.key,
     required this.item,
     required this.onToggle,
     required this.onDelete,
@@ -245,26 +289,59 @@ class _ChecklistRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      leading: Checkbox(
-        value: item.isChecked,
-        onChanged: (value) => onToggle(value ?? false),
-      ),
-      title: Text(
-        item.label,
-        style: TextStyle(
-          decoration: item.isChecked ? TextDecoration.lineThrough : null,
-          color: item.isChecked
-              ? Theme.of(context).colorScheme.onSurfaceVariant
-              : null,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Dismissible(
+      key: ValueKey('dismiss_${item.id}'),
+      direction: DismissDirection.endToStart,
+      onDismissed: (_) => onDelete(),
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        decoration: BoxDecoration(
+          color: scheme.errorContainer,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Icon(
+          Icons.delete_outline_rounded,
+          color: scheme.onErrorContainer,
         ),
       ),
-      trailing: IconButton(
-        tooltip: 'Delete item',
-        icon: const Icon(Icons.delete_outline_rounded),
-        onPressed: onDelete,
+      child: Card(
+        child: ListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          leading: Checkbox(
+            value: item.isChecked,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
+            ),
+            onChanged: (value) => onToggle(value ?? false),
+          ),
+          title: AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 200),
+            style: (theme.textTheme.bodyLarge ?? const TextStyle()).copyWith(
+              decoration: item.isChecked ? TextDecoration.lineThrough : null,
+              color:
+                  item.isChecked ? scheme.onSurfaceVariant : scheme.onSurface,
+            ),
+            child: Text(item.label),
+          ),
+          trailing: IconButton(
+            tooltip: 'Delete item',
+            icon: Icon(
+              Icons.delete_outline_rounded,
+              color: scheme.onSurfaceVariant,
+            ),
+            onPressed: onDelete,
+          ),
+          onTap: () => onToggle(!item.isChecked),
+        ),
       ),
-      onTap: () => onToggle(!item.isChecked),
     );
   }
 }

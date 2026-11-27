@@ -76,15 +76,16 @@ class _CircleOnboardingScreenState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final profile = ref.watch(currentProfileProvider).valueOrNull;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Join or Create a Circle'),
+        title: const Text('Your Family Circle'),
         actions: [
           IconButton(
             tooltip: 'Sign Out',
-            icon: const Icon(Icons.logout),
+            icon: const Icon(Icons.logout_rounded),
             onPressed: _isSubmitting
                 ? null
                 : () {
@@ -109,14 +110,56 @@ class _CircleOnboardingScreenState
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (profile != null && profile.displayName.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Text(
-                        'Welcome, ${profile.displayName}',
-                        style: theme.textTheme.titleMedium,
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.4),
                       ),
                     ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: scheme.primary,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Icon(
+                            Icons.diversity_1_rounded,
+                            color: scheme.onPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                profile != null &&
+                                        profile.displayName.isNotEmpty
+                                    ? 'Welcome, ${profile.displayName}'
+                                    : 'Welcome to Family Hub',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Create a private circle or join with a 6-character code.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(20),
@@ -125,15 +168,15 @@ class _CircleOnboardingScreenState
                         children: [
                           Text(
                             'Create a Family Circle',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w600,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            'Start a private space for 2–15 family members and share the 6-character invite code.',
+                            'Start a private space for 2–15 family members and share the invite code.',
                             style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                              color: scheme.onSurfaceVariant,
                             ),
                           ),
                           const SizedBox(height: 16),
@@ -163,15 +206,15 @@ class _CircleOnboardingScreenState
                         children: [
                           Text(
                             'Join with Invite Code',
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w600,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            'Have a 6-character code from a family member? Enter it below.',
+                            'Enter the 6-character code shared by your family member.',
                             style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                              color: scheme.onSurfaceVariant,
                             ),
                           ),
                           const SizedBox(height: 16),

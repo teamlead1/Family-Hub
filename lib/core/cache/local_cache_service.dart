@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -19,8 +20,25 @@ class LocalCacheService {
   static const String boxName = 'family_hub_cache';
   static const int maxCachedMessagesPerCircle = 200;
   static const String _activeCircleKey = 'active_circle_id';
+  static const String _themeModeKey = 'theme_mode';
 
   final Box<dynamic> _box;
+
+  ThemeMode getThemeMode() {
+    final raw = _box.get(_themeModeKey);
+    switch (raw) {
+      case 'light':
+        return ThemeMode.light;
+      case 'dark':
+        return ThemeMode.dark;
+      default:
+        return ThemeMode.system;
+    }
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    await _box.put(_themeModeKey, mode.name);
+  }
 
   String? getActiveCircleId() {
     final value = _box.get(_activeCircleKey);
@@ -94,7 +112,11 @@ class LocalCacheService {
   }
 
   Future<void> clearAll() async {
+    final savedTheme = _box.get(_themeModeKey);
     await _box.clear();
+    if (savedTheme != null) {
+      await _box.put(_themeModeKey, savedTheme);
+    }
   }
 
   List<T> _readList<T>(

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -10,17 +11,22 @@ import 'core/config/env.dart';
 import 'core/notifications/notification_service.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
+  FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
 
-  await dotenv.load(fileName: '.env');
-  await Hive.initFlutter();
-  await Hive.openBox<dynamic>(LocalCacheService.boxName);
-  await NotificationService.initializeFirebase();
+  try {
+    await dotenv.load(fileName: '.env');
+    await Hive.initFlutter();
+    await Hive.openBox<dynamic>(LocalCacheService.boxName);
+    await NotificationService.initializeFirebase();
 
-  await Supabase.initialize(
-    url: Env.supabaseUrl,
-    publishableKey: Env.supabasePublishableKey,
-  );
+    await Supabase.initialize(
+      url: Env.supabaseUrl,
+      publishableKey: Env.supabasePublishableKey,
+    );
+  } finally {
+    FlutterNativeSplash.remove();
+  }
 
   runApp(
     const ProviderScope(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
@@ -10,7 +11,7 @@ import '../domain/chat_message.dart';
 import 'chat_providers.dart';
 import 'chat_room_screen.dart';
 
-/// Chats tab displaying the Family Room group chat and 1-on-1 member DMs.
+/// Chats tab displaying the Family Room hero card and 1-on-1 member DMs.
 class ChatsTab extends ConsumerWidget {
   const ChatsTab({super.key, required this.circle});
 
@@ -18,6 +19,8 @@ class ChatsTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final currentUserId = ref.watch(currentUserProvider)?.id;
     final membersAsync = ref.watch(circleMembersProvider(circle.id));
     final messagesAsync = ref.watch(circleMessagesStreamProvider(circle.id));
@@ -58,22 +61,14 @@ class ChatsTab extends ConsumerWidget {
             ref.invalidate(circleMembersProvider(circle.id));
           },
           child: ListView(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              _ChatListTile(
-                title: 'Family Room',
+              _FamilyRoomHeroCard(
+                circleName: circle.name,
                 subtitle: _messagePreview(roomLast) ??
                     'Group chat for everyone in ${circle.name}',
                 timestamp: roomLast?.createdAt,
                 unreadCount: roomUnread,
-                leading: CircleAvatar(
-                  backgroundColor:
-                      Theme.of(context).colorScheme.primaryContainer,
-                  child: Icon(
-                    Icons.groups_rounded,
-                    color: Theme.of(context).colorScheme.onPrimaryContainer,
-                  ),
-                ),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => ChatRoomScreen(
@@ -83,27 +78,24 @@ class ChatsTab extends ConsumerWidget {
                   ),
                 ),
               ),
-              const Divider(height: 16, indent: 16, endIndent: 16),
+              const SizedBox(height: 20),
               Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: Text(
                   'Direct Messages (${otherMembers.length})',
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
+              const SizedBox(height: 8),
               if (otherMembers.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text(
-                    'Share invite code ${circle.inviteCode} so family members can join and chat 1-on-1.',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                  ),
+                EmptyStateView(
+                  icon: Icons.person_add_alt_1_rounded,
+                  title: 'No other members yet',
+                  subtitle:
+                      'Share invite code ${circle.inviteCode} so family members can join and message 1-on-1.',
                 )
               else
                 ...otherMembers.map((member) {
@@ -121,22 +113,28 @@ class ChatsTab extends ConsumerWidget {
                       ? member.profile.displayName
                       : 'Family Member';
 
-                  return _ChatListTile(
-                    title: displayName,
-                    subtitle: _messagePreview(lastDm) ??
-                        'Start a private conversation',
-                    timestamp: lastDm?.createdAt,
-                    unreadCount: unreadDm,
-                    leading: UserAvatar(
-                      displayName: displayName,
-                      avatarUrl: member.profile.avatarUrl,
-                    ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ChatRoomScreen(
-                          circle: circle,
-                          title: displayName,
-                          peerUserId: member.userId,
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Card(
+                      child: _ChatListTile(
+                        title: displayName,
+                        subtitle: _messagePreview(lastDm) ??
+                            'Start a private conversation',
+                        timestamp: lastDm?.createdAt,
+                        unreadCount: unreadDm,
+                        leading: UserAvatar(
+                          displayName: displayName,
+                          avatarUrl: member.profile.avatarUrl,
+                          radius: 22,
+                        ),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => ChatRoomScreen(
+                              circle: circle,
+                              title: displayName,
+                              peerUserId: member.userId,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -146,6 +144,126 @@ class ChatsTab extends ConsumerWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _FamilyRoomHeroCard extends StatelessWidget {
+  const _FamilyRoomHeroCard({
+    required this.circleName,
+    required this.subtitle,
+    required this.unreadCount,
+    required this.onTap,
+    this.timestamp,
+  });
+
+  final String circleName;
+  final String subtitle;
+  final int unreadCount;
+  final VoidCallback onTap;
+  final DateTime? timestamp;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final timeFormat = DateFormat.jm();
+
+    return Material(
+      color: scheme.primaryContainer.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: scheme.primary.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 50,
+                height: 50,
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(
+                  Icons.groups_rounded,
+                  color: scheme.onPrimary,
+                  size: 26,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'Family Room',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            circleName,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (timestamp != null)
+                    Text(
+                      timeFormat.format(timestamp!),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  if (unreadCount > 0) ...[
+                    const SizedBox(height: 6),
+                    Badge.count(count: unreadCount),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -179,18 +297,26 @@ class _ChatListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final timeFormat = DateFormat.jm();
 
     return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       leading: leading,
       title: Text(
         title,
-        style: const TextStyle(fontWeight: FontWeight.w600),
+        style: theme.textTheme.titleSmall?.copyWith(
+          fontWeight: FontWeight.w700,
+        ),
       ),
       subtitle: Text(
         subtitle,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
       ),
       trailing: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -199,9 +325,9 @@ class _ChatListTile extends StatelessWidget {
           if (timestamp != null)
             Text(
               timeFormat.format(timestamp!),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           if (unreadCount > 0) ...[
             const SizedBox(height: 4),

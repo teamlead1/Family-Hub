@@ -2,12 +2,14 @@ import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
+import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
@@ -102,6 +104,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final text = _messageController.text.trim();
     if (text.isEmpty || _isSending || _isUploadingImage) return;
 
+    HapticFeedback.lightImpact();
     setState(() => _isSending = true);
     _messageController.clear();
 
@@ -131,6 +134,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
+      showDragHandle: true,
       builder: (context) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -164,6 +168,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
     if (picked == null || !mounted) return;
 
+    HapticFeedback.lightImpact();
     final caption = _messageController.text.trim();
     if (caption.isNotEmpty) {
       _messageController.clear();
@@ -206,15 +211,32 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     });
   }
 
+  bool _isSameCalendarDay(DateTime a, DateTime b) {
+    return a.year == b.year && a.month == b.month && a.day == b.day;
+  }
+
+  String _formatDateDivider(DateTime date) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(date.year, date.month, date.day);
+    final diffDays = today.difference(target).inDays;
+
+    if (diffDays == 0) return 'Today';
+    if (diffDays == 1) return 'Yesterday';
+    return DateFormat('MMM d').format(date);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final currentUserId = ref.watch(currentUserProvider)?.id;
     final members =
         ref.watch(circleMembersProvider(widget.circle.id)).valueOrNull ??
             const [];
     final memberMap = {for (final m in members) m.userId: m};
-
-    final messagesAsync = ref.watch(circleMessagesStreamProvider(widget.circle.id));
+    final messagesAsync =
+        ref.watch(circleMessagesStreamProvider(widget.circle.id));
 
     return Scaffold(
       appBar: AppBar(
@@ -224,9 +246,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             Text(widget.title),
             Text(
               widget.peerUserId == null ? widget.circle.name : 'Direct Message',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ],
         ),
@@ -245,38 +267,50 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 _markUnreadAsRead(messages, currentUserId);
 
                 if (messages.isEmpty) {
-                  return Center(
-                    child: Text(
-                      'No messages yet. Say hello!',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
-                    ),
+                  return EmptyStateView(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    title: 'No messages yet',
+                    subtitle: widget.peerUserId == null
+                        ? 'Break the ice and say hello to ${widget.circle.name}!'
+                        : 'Start your private conversation with ${widget.title}.',
                   );
                 }
 
                 return ListView.builder(
                   controller: _scrollController,
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
+                    horizontal: 14,
                     vertical: 16,
                   ),
                   itemCount: messages.length,
                   itemBuilder: (context, index) {
                     final msg = messages[index];
+                    final showDateDivider = index == 0 ||
+                        !_isSameCalendarDay(
+                          messages[index - 1].createdAt,
+                          msg.createdAt,
+                        );
                     final isMe = msg.senderId == currentUserId;
                     final sender = memberMap[msg.senderId];
                     final senderName =
                         (sender?.profile.displayName.isNotEmpty ?? false)
                             ? sender!.profile.displayName
                             : 'Member';
-                    return _MessageBubble(
-                      message: msg,
-                      isMe: isMe,
-                      showSenderName: widget.peerUserId == null && !isMe,
-                      senderName: senderName,
-                      senderAvatarUrl: sender?.profile.avatarUrl,
+
+                    return Column(
+                      children: [
+                        if (showDateDivider)
+                          _DateDividerPill(
+                            label: _formatDateDivider(msg.createdAt),
+                          ),
+                        _MessageBubble(
+                          message: msg,
+                          isMe: isMe,
+                          showSenderName: widget.peerUserId == null && !isMe,
+                          senderName: senderName,
+                          senderAvatarUrl: sender?.profile.avatarUrl,
+                        ),
+                      ],
                     );
                   },
                 );
@@ -286,41 +320,97 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 12, 12),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Send photo',
-                    onPressed:
-                        _isUploadingImage ? null : _showImageSourceSheet,
-                    icon: const Icon(Icons.add_photo_alternate_outlined),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.4),
                   ),
-                  Expanded(
-                    child: TextField(
-                      controller: _messageController,
-                      textCapitalization: TextCapitalization.sentences,
-                      minLines: 1,
-                      maxLines: 4,
-                      onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(
-                        hintText: 'Message...',
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Send photo',
+                      onPressed:
+                          _isUploadingImage ? null : _showImageSourceSheet,
+                      icon: Icon(
+                        Icons.add_photo_alternate_outlined,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _messageController,
+                        textCapitalization: TextCapitalization.sentences,
+                        minLines: 1,
+                        maxLines: 4,
+                        onSubmitted: (_) => _send(),
+                        decoration: const InputDecoration(
+                          hintText: 'Message...',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    onPressed: (_isSending || _isUploadingImage) ? null : _send,
-                    icon: const Icon(Icons.send_rounded),
-                  ),
-                ],
+                    const SizedBox(width: 4),
+                    IconButton.filled(
+                      onPressed:
+                          (_isSending || _isUploadingImage) ? null : _send,
+                      style: IconButton.styleFrom(
+                        shape: const CircleBorder(),
+                      ),
+                      icon: const Icon(Icons.arrow_upward_rounded),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _DateDividerPill extends StatelessWidget {
+  const _DateDividerPill({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.4),
+            ),
+          ),
+          child: Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -344,29 +434,42 @@ class _MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final bubbleColor = isMe
-        ? theme.colorScheme.primaryContainer
-        : theme.colorScheme.surfaceContainerHighest;
-    final textColor = isMe
-        ? theme.colorScheme.onPrimaryContainer
-        : theme.colorScheme.onSurface;
+    final scheme = theme.colorScheme;
+    final textColor =
+        isMe ? scheme.onPrimaryContainer : scheme.onSurface;
     final timeString = DateFormat.jm().format(message.createdAt);
     final hasImage =
         message.imageUrl != null && message.imageUrl!.trim().isNotEmpty;
 
     final bubble = Container(
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       constraints: BoxConstraints(
-        maxWidth: MediaQuery.sizeOf(context).width * (showSenderName ? 0.68 : 0.76),
+        maxWidth:
+            MediaQuery.sizeOf(context).width * (showSenderName ? 0.68 : 0.76),
       ),
       decoration: BoxDecoration(
-        color: bubbleColor,
+        color: isMe ? null : scheme.surfaceContainerHigh,
+        gradient: isMe
+            ? LinearGradient(
+                colors: [
+                  scheme.primaryContainer,
+                  scheme.secondaryContainer,
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              )
+            : null,
+        border: isMe
+            ? null
+            : Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.35),
+              ),
         borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(16),
-          topRight: const Radius.circular(16),
-          bottomLeft: Radius.circular(isMe ? 16 : 4),
-          bottomRight: Radius.circular(isMe ? 4 : 16),
+          topLeft: const Radius.circular(20),
+          topRight: const Radius.circular(20),
+          bottomLeft: Radius.circular(isMe ? 20 : 6),
+          bottomRight: Radius.circular(isMe ? 6 : 20),
         ),
       ),
       child: Column(
@@ -378,8 +481,8 @@ class _MessageBubble extends StatelessWidget {
               child: Text(
                 senderName,
                 style: theme.textTheme.labelSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.primary,
                 ),
               ),
             ),
@@ -399,7 +502,7 @@ class _MessageBubble extends StatelessWidget {
               Text(
                 timeString,
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: textColor.withValues(alpha: 0.7),
+                  color: textColor.withValues(alpha: 0.68),
                 ),
               ),
               if (isMe) ...[
@@ -408,8 +511,8 @@ class _MessageBubble extends StatelessWidget {
                   message.isRead ? Icons.done_all_rounded : Icons.done_rounded,
                   size: 14,
                   color: message.isRead
-                      ? theme.colorScheme.primary
-                      : textColor.withValues(alpha: 0.7),
+                      ? scheme.primary
+                      : textColor.withValues(alpha: 0.68),
                 ),
               ],
             ],
@@ -452,6 +555,7 @@ class _ChatImageThumbnail extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
     final urlAsync = ref.watch(signedImageUrlProvider(storagePath));
 
     return urlAsync.when(
@@ -471,23 +575,37 @@ class _ChatImageThumbnail extends ConsumerWidget {
             builder: (_) => _FullScreenImageViewer(imageUrl: signedUrl),
           ),
         ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 240, maxHeight: 260),
-            child: CachedNetworkImage(
-              imageUrl: signedUrl,
-              fit: BoxFit.cover,
-              placeholder: (_, _) => const SizedBox(
-                width: 220,
-                height: 160,
-                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                color: scheme.shadow.withValues(alpha: 0.14),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
               ),
-              errorWidget: (_, _, _) => const SizedBox(
-                width: 220,
-                height: 120,
-                child: Center(
-                  child: Icon(Icons.broken_image_outlined, size: 36),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 240, maxHeight: 260),
+              child: CachedNetworkImage(
+                imageUrl: signedUrl,
+                fit: BoxFit.cover,
+                placeholder: (_, _) => const SizedBox(
+                  width: 220,
+                  height: 160,
+                  child: Center(
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+                errorWidget: (_, _, _) => const SizedBox(
+                  width: 220,
+                  height: 120,
+                  child: Center(
+                    child: Icon(Icons.broken_image_outlined, size: 36),
+                  ),
                 ),
               ),
             ),
@@ -505,11 +623,13 @@ class _FullScreenImageViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: scheme.scrim,
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
+        backgroundColor: scheme.scrim,
+        foregroundColor: scheme.surface,
         leading: IconButton(
           tooltip: 'Close',
           icon: const Icon(Icons.close_rounded),
@@ -524,9 +644,9 @@ class _FullScreenImageViewer extends StatelessWidget {
             imageUrl: imageUrl,
             fit: BoxFit.contain,
             placeholder: (_, _) => const CircularProgressIndicator(),
-            errorWidget: (_, _, _) => const Icon(
+            errorWidget: (_, _, _) => Icon(
               Icons.broken_image_outlined,
-              color: Colors.white70,
+              color: scheme.surface,
               size: 48,
             ),
           ),
