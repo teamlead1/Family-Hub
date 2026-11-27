@@ -116,4 +116,21 @@ class ChatRepository {
         .update({'is_read': true})
         .inFilter('id', messageIds);
   }
+
+  /// Deletes a message within the 5-minute RLS window and removes any
+  /// associated image from the `chat-media` bucket.
+  Future<void> deleteMessage(ChatMessage message) async {
+    await _client.from('messages').delete().eq('id', message.id);
+
+    final path = message.imageUrl?.trim() ?? '';
+    if (path.isNotEmpty &&
+        !path.startsWith('http://') &&
+        !path.startsWith('https://')) {
+      try {
+        await _client.storage.from(_bucketName).remove([path]);
+      } catch (_) {
+        // Storage cleanup is best-effort after the message row is deleted.
+      }
+    }
+  }
 }

@@ -125,6 +125,7 @@ class ChatsTab extends ConsumerWidget {
                         leading: UserAvatar(
                           displayName: displayName,
                           avatarUrl: member.profile.avatarUrl,
+                          seed: member.userId,
                           radius: 22,
                         ),
                         onTap: () => Navigator.of(context).push(

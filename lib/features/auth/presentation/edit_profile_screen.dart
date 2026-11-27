@@ -153,6 +153,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                                 UserAvatar(
                                   displayName: displayName,
                                   avatarUrl: profile?.avatarUrl,
+                                  seed: profile?.id,
                                   radius: 50,
                                 ),
                               FilledButton.tonal(

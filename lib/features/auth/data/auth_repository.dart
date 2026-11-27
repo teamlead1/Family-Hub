@@ -5,7 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../domain/auth_identifier.dart';
 import '../domain/profile.dart';
 
-/// Handles Supabase authentication (Phone or Email) and profile updates.
+/// Handles Supabase authentication (Unified Sign Up & Phone/Email Sign In).
 class AuthRepository {
   AuthRepository(this._client);
 
@@ -16,47 +16,57 @@ class AuthRepository {
   User? get currentUser => _client.auth.currentUser;
 
   Future<void> signIn({
-    required AuthLoginMethod method,
     required String identifier,
     required String password,
   }) async {
-    final normalized = AuthIdentifier.normalize(
-      method: method,
-      input: identifier,
-    );
+    final detected = AuthIdentifier.detectLoginInput(identifier);
+    String emailToUse = detected.value;
+
+    if (detected.isPhone) {
+      final resolved = await _client.rpc(
+        'get_email_by_phone',
+        params: {'p_phone': detected.value},
+      ) as String?;
+
+      if (resolved == null || resolved.trim().isEmpty) {
+        throw const AuthException('Invalid phone number/email or password.');
+      }
+      emailToUse = resolved.trim().toLowerCase();
+    }
 
     try {
       await _client.auth.signInWithPassword(
-        email: normalized.supabaseEmail,
+        email: emailToUse,
         password: password,
       );
     } on AuthException catch (e) {
-      throw AuthException(_mapAuthError(e, method));
+      final lower = e.message.toLowerCase();
+      if (lower.contains('invalid login credentials') ||
+          lower.contains('invalid_credentials')) {
+        throw const AuthException('Invalid phone number/email or password.');
+      }
+      rethrow;
     }
   }
 
   Future<void> signUp({
-    required AuthLoginMethod method,
-    required String identifier,
-    required String password,
     required String displayName,
+    required String phone,
+    required String email,
+    required String password,
   }) async {
     final trimmedName = displayName.trim();
-    final normalized = AuthIdentifier.normalize(
-      method: method,
-      input: identifier,
-    );
-
-    final metadata = <String, dynamic>{
-      'display_name': trimmedName,
-      if (normalized.phoneE164 != null) 'phone': normalized.phoneE164,
-    };
+    final normalizedPhone = AuthIdentifier.normalizePhone(phone);
+    final normalizedEmail = AuthIdentifier.normalizeEmail(email);
 
     try {
       final response = await _client.auth.signUp(
-        email: normalized.supabaseEmail,
+        email: normalizedEmail,
         password: password,
-        data: metadata,
+        data: {
+          'display_name': trimmedName,
+          'phone': normalizedPhone,
+        },
       );
 
       final user = response.user;
@@ -64,38 +74,27 @@ class AuthRepository {
         await _client.from('profiles').upsert({
           'id': user.id,
           'display_name': trimmedName,
+          'phone': normalizedPhone,
+          'email': normalizedEmail,
         });
       }
     } on AuthException catch (e) {
-      throw AuthException(_mapAuthError(e, method));
+      final lower = e.message.toLowerCase();
+      if (lower.contains('already registered') ||
+          lower.contains('user_already_exists')) {
+        throw const AuthException('This email is already registered.');
+      }
+      if (lower.contains('idx_profiles_phone_unique') ||
+          lower.contains('duplicate key')) {
+        throw const AuthException('This phone number is already registered.');
+      }
+      rethrow;
+    } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        throw const AuthException('This phone number is already registered.');
+      }
+      rethrow;
     }
-  }
-
-  String _mapAuthError(AuthException e, AuthLoginMethod method) {
-    final lower = e.message.toLowerCase();
-    final isPhone = method == AuthLoginMethod.phone;
-
-    if (lower.contains('invalid login credentials') ||
-        lower.contains('invalid_credentials')) {
-      return isPhone
-          ? 'Invalid phone number or password.'
-          : 'Invalid email or password.';
-    }
-
-    if (lower.contains('already registered') ||
-        lower.contains('user_already_exists')) {
-      return isPhone
-          ? 'This phone number is already registered.'
-          : 'This email is already registered.';
-    }
-
-    if (lower.contains('@familyhub.local')) {
-      return isPhone
-          ? 'Could not sign in with that phone number. Please check and retry.'
-          : e.message.replaceAll(RegExp(r'\S+@familyhub\.local'), 'account');
-    }
-
-    return e.message;
   }
 
   Future<void> signOut({Future<void> Function()? beforeSignOut}) async {

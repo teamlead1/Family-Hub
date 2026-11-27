@@ -1,18 +1,12 @@
-enum AuthLoginMethod { phone, email }
-
-/// Normalized login identifier for Supabase Auth.
-class NormalizedAuthIdentifier {
-  const NormalizedAuthIdentifier({
-    required this.method,
-    required this.supabaseEmail,
-    this.phoneDisplay,
-    this.phoneE164,
+/// Result of auto-detecting a single login identifier (Phone or Email).
+class DetectedLoginInput {
+  const DetectedLoginInput({
+    required this.value,
+    required this.isPhone,
   });
 
-  final AuthLoginMethod method;
-  final String supabaseEmail;
-  final String? phoneDisplay;
-  final String? phoneE164;
+  final String value;
+  final bool isPhone;
 }
 
 /// Normalizes and validates phone numbers (10-digit Indian mobile) and emails.
@@ -21,8 +15,7 @@ class AuthIdentifier {
 
   static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
-  /// Strips spaces, dashes, parentheses, and leading `+91`, `91`, or `0`.
-  static String extractTenDigits(String raw) {
+  static String _extractTenDigits(String raw) {
     var digits = raw.replaceAll(RegExp(r'[\s\-\(\)\+]'), '');
     if (digits.startsWith('91') && digits.length > 10) {
       digits = digits.substring(2);
@@ -32,46 +25,69 @@ class AuthIdentifier {
     return digits;
   }
 
-  static String? validatePhone(String? raw) {
-    final digits = extractTenDigits(raw ?? '');
+  /// Strips formatting and leading `+91`/`91`/`0`, validates 10 digits,
+  /// and returns `+91<10digits>`.
+  static String normalizePhone(String input) {
+    final digits = _extractTenDigits(input);
     if (digits.length != 10 || !RegExp(r'^\d{10}$').hasMatch(digits)) {
-      return 'Enter a valid 10-digit mobile number';
+      throw ArgumentError('Enter a valid 10-digit mobile number.');
     }
-    return null;
+    return '+91$digits';
   }
 
-  static String? validateEmail(String? raw) {
-    final trimmed = (raw ?? '').trim().toLowerCase();
-    if (!_emailRegex.hasMatch(trimmed)) {
-      return 'Enter a valid email address';
-    }
-    return null;
-  }
-
-  static NormalizedAuthIdentifier normalize({
-    required AuthLoginMethod method,
-    required String input,
-  }) {
-    if (method == AuthLoginMethod.phone) {
-      final digits = extractTenDigits(input);
-      if (digits.length != 10 || !RegExp(r'^\d{10}$').hasMatch(digits)) {
-        throw ArgumentError('Enter a valid 10-digit mobile number.');
-      }
-      return NormalizedAuthIdentifier(
-        method: AuthLoginMethod.phone,
-        supabaseEmail: '91$digits@familyhub.local',
-        phoneDisplay: '+91 $digits',
-        phoneE164: '+91$digits',
-      );
-    }
-
+  /// Trims, lowercases, and validates an email address.
+  static String normalizeEmail(String input) {
     final email = input.trim().toLowerCase();
     if (!_emailRegex.hasMatch(email)) {
       throw ArgumentError('Enter a valid email address.');
     }
-    return NormalizedAuthIdentifier(
-      method: AuthLoginMethod.email,
-      supabaseEmail: email,
+    return email;
+  }
+
+  /// Auto-detects whether [input] is an email (contains `@`) or a 10-digit phone.
+  static DetectedLoginInput detectLoginInput(String input) {
+    final trimmed = input.trim();
+    if (trimmed.contains('@')) {
+      return DetectedLoginInput(
+        value: normalizeEmail(trimmed),
+        isPhone: false,
+      );
+    }
+    return DetectedLoginInput(
+      value: normalizePhone(trimmed),
+      isPhone: true,
     );
+  }
+
+  static String? validatePhone(String? raw) {
+    try {
+      normalizePhone(raw ?? '');
+      return null;
+    } on ArgumentError catch (e) {
+      return e.message?.toString() ?? 'Enter a valid 10-digit mobile number.';
+    }
+  }
+
+  static String? validateEmail(String? raw) {
+    try {
+      normalizeEmail(raw ?? '');
+      return null;
+    } on ArgumentError catch (e) {
+      return e.message?.toString() ?? 'Enter a valid email address.';
+    }
+  }
+
+  static String? validateLoginInput(String? raw) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) {
+      return 'Enter your 10-digit mobile number or email';
+    }
+    try {
+      detectLoginInput(trimmed);
+      return null;
+    } on ArgumentError catch (e) {
+      return e.message?.toString() ??
+          'Enter a valid 10-digit mobile number or email.';
+    }
   }
 }

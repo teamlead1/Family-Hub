@@ -198,6 +198,7 @@ class _CircleMembersScreenState extends ConsumerState<CircleMembersScreen> {
                   leading: UserAvatar(
                     displayName: name,
                     avatarUrl: member.profile.avatarUrl,
+                    seed: member.userId,
                   ),
                   title: Row(
                     children: [

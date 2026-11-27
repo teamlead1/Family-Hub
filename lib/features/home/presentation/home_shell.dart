@@ -288,6 +288,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             icon: UserAvatar(
               displayName: profile?.displayName ?? 'Me',
               avatarUrl: profile?.avatarUrl,
+              seed: profile?.id,
               radius: 15,
             ),
           ),
