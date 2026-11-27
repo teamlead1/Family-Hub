@@ -34,4 +34,20 @@ class ChatMessage {
       createdAt: DateTime.parse(map['created_at'] as String).toLocal(),
     );
   }
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) =>
+      ChatMessage.fromMap(json);
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'circle_id': circleId,
+      'sender_id': senderId,
+      'receiver_id': receiverId,
+      'content': content,
+      'image_url': imageUrl,
+      'is_read': isRead,
+      'created_at': createdAt.toUtc().toIso8601String(),
+    };
+  }
 }

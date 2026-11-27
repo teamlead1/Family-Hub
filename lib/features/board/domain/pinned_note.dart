@@ -26,4 +26,18 @@ class PinnedNote {
       updatedAt: DateTime.parse(map['updated_at'] as String).toLocal(),
     );
   }
+
+  factory PinnedNote.fromJson(Map<String, dynamic> json) =>
+      PinnedNote.fromMap(json);
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'circle_id': circleId,
+      'title': title,
+      'body': body,
+      'category': category,
+      'updated_at': updatedAt.toUtc().toIso8601String(),
+    };
+  }
 }

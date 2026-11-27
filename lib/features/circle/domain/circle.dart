@@ -55,4 +55,17 @@ class CircleMember {
           : Profile(id: map['user_id'] as String, displayName: 'Member'),
     );
   }
+
+  factory CircleMember.fromJson(Map<String, dynamic> json) =>
+      CircleMember.fromMap(json);
+
+  Map<String, dynamic> toJson() {
+    return {
+      'circle_id': circleId,
+      'user_id': userId,
+      'role': role,
+      'joined_at': joinedAt.toUtc().toIso8601String(),
+      'profiles': profile.toJson(),
+    };
+  }
 }

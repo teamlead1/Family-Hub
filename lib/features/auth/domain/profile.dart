@@ -20,4 +20,15 @@ class Profile {
       fcmToken: map['fcm_token'] as String?,
     );
   }
+
+  factory Profile.fromJson(Map<String, dynamic> json) => Profile.fromMap(json);
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'display_name': displayName,
+      'avatar_url': avatarUrl,
+      'fcm_token': fcmToken,
+    };
+  }
 }

@@ -29,4 +29,19 @@ class ListItem {
       createdAt: DateTime.parse(map['created_at'] as String).toLocal(),
     );
   }
+
+  factory ListItem.fromJson(Map<String, dynamic> json) =>
+      ListItem.fromMap(json);
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'circle_id': circleId,
+      'list_name': listName,
+      'label': label,
+      'is_checked': isChecked,
+      'updated_by': updatedBy,
+      'created_at': createdAt.toUtc().toIso8601String(),
+    };
+  }
 }

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/cache/local_cache_service.dart';
+import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../board/presentation/board_tab.dart';
@@ -36,9 +38,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   Future<void> _signOut() async {
     final notificationService = ref.read(notificationServiceProvider);
+    final cache = ref.read(localCacheServiceProvider);
     await ref.read(authRepositoryProvider).signOut(
-          beforeSignOut: notificationService.clearTokenForCurrentUser,
-        );
+      beforeSignOut: () async {
+        await notificationService.clearTokenForCurrentUser();
+        await cache.clearAll();
+      },
+    );
   }
 
   Future<void> _openNotificationTarget(NotificationChatTarget target) async {
@@ -71,6 +77,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   Widget build(BuildContext context) {
     const titles = ['Chats', 'Lists', 'Board'];
+    final isOnline = ref.watch(isOnlineProvider).valueOrNull ?? true;
 
     final pendingTarget = ref.watch(pendingNotificationRouteProvider);
     if (pendingTarget != null && pendingTarget.circleId == widget.circle.id) {
@@ -108,12 +115,45 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           ),
         ],
       ),
-      body: IndexedStack(
-        index: _currentIndex,
+      body: Column(
         children: [
-          ChatsTab(circle: widget.circle),
-          ListsTab(circle: widget.circle),
-          BoardTab(circle: widget.circle),
+          if (!isOnline)
+            Material(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              child: Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.cloud_off_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Offline — showing saved data',
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            child: IndexedStack(
+              index: _currentIndex,
+              children: [
+                ChatsTab(circle: widget.circle),
+                ListsTab(circle: widget.circle),
+                BoardTab(circle: widget.circle),
+              ],
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(

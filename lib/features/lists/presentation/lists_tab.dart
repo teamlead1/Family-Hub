@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/connectivity_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/list_item.dart';
 import 'lists_providers.dart';
@@ -43,8 +44,11 @@ class _ListsTabState extends ConsumerState<ListsTab> {
     } catch (e) {
       if (!mounted) return;
       _itemController.text = label;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to add item: $e')),
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Failed to add item',
       );
     } finally {
       if (mounted) setState(() => _isAdding = false);
@@ -180,15 +184,43 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                         final item = visibleItems[index];
                         return _ChecklistRow(
                           item: item,
-                          onToggle: (checked) => ref
-                              .read(listsRepositoryProvider)
-                              .toggleItem(
-                                itemId: item.id,
-                                isChecked: checked,
-                              ),
-                          onDelete: () => ref
-                              .read(listsRepositoryProvider)
-                              .deleteItem(item.id),
+                          onToggle: (checked) async {
+                            try {
+                              await ref
+                                  .read(listsRepositoryProvider)
+                                  .toggleItem(
+                                    itemId: item.id,
+                                    isChecked: checked,
+                                  );
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              showActionErrorSnackBar(
+                                context,
+                                e,
+                                isOnline:
+                                    ref.read(isOnlineProvider).valueOrNull ??
+                                        true,
+                                fallbackPrefix: 'Failed to update item',
+                              );
+                            }
+                          },
+                          onDelete: () async {
+                            try {
+                              await ref
+                                  .read(listsRepositoryProvider)
+                                  .deleteItem(item.id);
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              showActionErrorSnackBar(
+                                context,
+                                e,
+                                isOnline:
+                                    ref.read(isOnlineProvider).valueOrNull ??
+                                        true,
+                                fallbackPrefix: 'Failed to delete item',
+                              );
+                            }
+                          },
                         );
                       },
                     ),

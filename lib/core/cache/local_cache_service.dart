@@ -1,0 +1,109 @@
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+
+import '../../features/board/domain/pinned_note.dart';
+import '../../features/chats/domain/chat_message.dart';
+import '../../features/circle/domain/circle.dart';
+import '../../features/lists/domain/list_item.dart';
+
+final localCacheServiceProvider = Provider<LocalCacheService>((ref) {
+  return LocalCacheService(Hive.box<dynamic>(LocalCacheService.boxName));
+});
+
+/// Lightweight JSON-based local cache backed by Hive for offline-first reads.
+class LocalCacheService {
+  LocalCacheService(this._box);
+
+  static const String boxName = 'family_hub_cache';
+  static const int maxCachedMessagesPerCircle = 200;
+
+  final Box<dynamic> _box;
+
+  String _messagesKey(String circleId) => 'messages_$circleId';
+  String _listItemsKey(String circleId) => 'list_items_$circleId';
+  String _pinnedNotesKey(String circleId) => 'pinned_notes_$circleId';
+  String _membersKey(String circleId) => 'circle_members_$circleId';
+
+  List<ChatMessage> getMessages(String circleId) {
+    return _readList(_messagesKey(circleId), ChatMessage.fromJson);
+  }
+
+  Future<void> saveMessages(
+    String circleId,
+    List<ChatMessage> messages,
+  ) async {
+    final trimmed = messages.length > maxCachedMessagesPerCircle
+        ? messages.sublist(messages.length - maxCachedMessagesPerCircle)
+        : messages;
+    await _writeList(
+      _messagesKey(circleId),
+      trimmed.map((m) => m.toJson()).toList(),
+    );
+  }
+
+  List<ListItem> getListItems(String circleId) {
+    return _readList(_listItemsKey(circleId), ListItem.fromJson);
+  }
+
+  Future<void> saveListItems(String circleId, List<ListItem> items) async {
+    await _writeList(
+      _listItemsKey(circleId),
+      items.map((i) => i.toJson()).toList(),
+    );
+  }
+
+  List<PinnedNote> getPinnedNotes(String circleId) {
+    return _readList(_pinnedNotesKey(circleId), PinnedNote.fromJson);
+  }
+
+  Future<void> savePinnedNotes(String circleId, List<PinnedNote> notes) async {
+    await _writeList(
+      _pinnedNotesKey(circleId),
+      notes.map((n) => n.toJson()).toList(),
+    );
+  }
+
+  List<CircleMember> getCircleMembers(String circleId) {
+    return _readList(_membersKey(circleId), CircleMember.fromJson);
+  }
+
+  Future<void> saveCircleMembers(
+    String circleId,
+    List<CircleMember> members,
+  ) async {
+    await _writeList(
+      _membersKey(circleId),
+      members.map((m) => m.toJson()).toList(),
+    );
+  }
+
+  Future<void> clearAll() async {
+    await _box.clear();
+  }
+
+  List<T> _readList<T>(
+    String key,
+    T Function(Map<String, dynamic> json) fromJson,
+  ) {
+    final raw = _box.get(key);
+    if (raw is! String || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(fromJson)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> _writeList(
+    String key,
+    List<Map<String, dynamic>> items,
+  ) async {
+    await _box.put(key, jsonEncode(items));
+  }
+}

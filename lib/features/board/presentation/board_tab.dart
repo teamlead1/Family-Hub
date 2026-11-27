@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/network/connectivity_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/pinned_note.dart';
 import 'board_providers.dart';
@@ -115,8 +116,11 @@ class _BoardTabState extends ConsumerState<BoardTab> {
       ref.invalidate(pinnedNotesProvider(widget.circle.id));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to save card: $e')),
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Failed to save card',
       );
     }
   }
@@ -127,8 +131,11 @@ class _BoardTabState extends ConsumerState<BoardTab> {
       ref.invalidate(pinnedNotesProvider(widget.circle.id));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to delete card: $e')),
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Failed to delete card',
       );
     }
   }

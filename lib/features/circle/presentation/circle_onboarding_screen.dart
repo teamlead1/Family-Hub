@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/cache/local_cache_service.dart';
 import '../../../core/notifications/notification_providers.dart';
 import '../../auth/presentation/auth_providers.dart';
 import 'circle_providers.dart';
@@ -88,9 +89,13 @@ class _CircleOnboardingScreenState
                 ? null
                 : () {
                     final notif = ref.read(notificationServiceProvider);
+                    final cache = ref.read(localCacheServiceProvider);
                     ref.read(authRepositoryProvider).signOut(
-                          beforeSignOut: notif.clearTokenForCurrentUser,
-                        );
+                      beforeSignOut: () async {
+                        await notif.clearTokenForCurrentUser();
+                        await cache.clearAll();
+                      },
+                    );
                   },
           ),
         ],

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
@@ -90,7 +91,10 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
     if (toMark.isEmpty) return;
     _markedIds.addAll(toMark);
-    ref.read(chatRepositoryProvider).markMessagesAsRead(toMark);
+    ref
+        .read(chatRepositoryProvider)
+        .markMessagesAsRead(toMark)
+        .catchError((_) {});
   }
 
   Future<void> _send() async {
@@ -110,8 +114,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     } catch (e) {
       if (!mounted) return;
       _messageController.text = text;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to send message: $e')),
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Failed to send message',
       );
     } finally {
       if (mounted) setState(() => _isSending = false);
@@ -175,8 +182,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       if (caption.isNotEmpty && _messageController.text.isEmpty) {
         _messageController.text = caption;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to upload image: $e')),
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Failed to upload image',
       );
     } finally {
       if (mounted) setState(() => _isUploadingImage = false);

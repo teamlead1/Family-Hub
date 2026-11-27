@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/cache/local_cache_service.dart';
+import '../../../core/network/connectivity_providers.dart';
 import '../../../core/supabase/supabase_providers.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../data/circle_repository.dart';
@@ -31,6 +33,20 @@ final activeCircleProvider = Provider<Circle?>((ref) {
 });
 
 final circleMembersProvider =
-    FutureProvider.family<List<CircleMember>, String>((ref, circleId) async {
-  return ref.watch(circleRepositoryProvider).fetchCircleMembers(circleId);
+    StreamProvider.family<List<CircleMember>, String>((ref, circleId) async* {
+  final cache = ref.watch(localCacheServiceProvider);
+  final cached = cache.getCircleMembers(circleId);
+  if (cached.isNotEmpty) {
+    yield cached;
+  }
+
+  try {
+    final fresh =
+        await ref.watch(circleRepositoryProvider).fetchCircleMembers(circleId);
+    await cache.saveCircleMembers(circleId, fresh);
+    yield fresh;
+  } catch (e) {
+    if (cached.isEmpty && !isOfflineError(e)) rethrow;
+    if (cached.isEmpty) rethrow;
+  }
 });
