@@ -35,26 +35,34 @@ supabase link --project-ref lroziabydnvjfpyfabaw
 supabase secrets set WEBHOOK_SECRET="replace-with-a-strong-random-secret"
 supabase secrets set FIREBASE_SERVICE_ACCOUNT_JSON="$(cat path/to/firebase-service-account.json)"
 
-# 3. Deploy the Edge Function (--no-verify-jwt because Database Webhooks authenticate via x-webhook-secret)
+# 3. Deploy the Edge Functions (--no-verify-jwt because Database Webhooks authenticate via x-webhook-secret)
 supabase functions deploy send-push --no-verify-jwt
+supabase functions deploy send-call-push --no-verify-jwt
 ```
 
 ---
 
-## 4. Create the Supabase Database Webhook
+## 4. Create the Supabase Database Webhooks
 1. Open your Supabase Dashboard:
    `https://supabase.com/dashboard/project/lroziabydnvjfpyfabaw`
 2. Go to **Database → Webhooks** → **Create a new hook**.
-3. Configure the webhook:
+3. **Chat Message Push Webhook**:
    - **Name**: `send_push_on_message`
    - **Table**: `public.messages`
    - **Events**: Check **Insert** only
-   - **Type**: `Supabase Edge Functions` (or HTTP Request to `https://lroziabydnvjfpyfabaw.supabase.co/functions/v1/send-push`)
-   - **Method**: `POST`
+   - **Type**: `Supabase Edge Functions` → `send-push`
    - **HTTP Headers**:
      - `Content-Type`: `application/json`
      - `x-webhook-secret`: `<exact value of WEBHOOK_SECRET from step 3>`
-4. Click **Create webhook**.
+4. **Incoming Call Ringing Push Webhook**:
+   - **Name**: `send_call_push_on_call_session`
+   - **Table**: `public.call_sessions`
+   - **Events**: Check **Insert** and **Update**
+   - **Type**: `Supabase Edge Functions` → `send-call-push`
+   - **HTTP Headers**:
+     - `Content-Type`: `application/json`
+     - `x-webhook-secret`: `<exact value of WEBHOOK_SECRET from step 3>`
+5. Click **Create webhook** for both.
 
 ---
 

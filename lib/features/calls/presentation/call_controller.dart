@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../data/call_repository.dart';
+import '../data/callkit_service.dart';
 import '../domain/call_session.dart';
 
 enum CallPhase {
@@ -371,13 +372,14 @@ class CallController extends ChangeNotifier {
     _durationTimer?.cancel();
 
     final id = _callId;
-    if (id != null &&
-        _phase != CallPhase.declined &&
-        _phase != CallPhase.missed) {
-      try {
-        await repository.updateCallStatus(callId: id, status: status);
-      } catch (_) {
-        // Best-effort status update on hangup.
+    if (id != null) {
+      await endCallKitById(id);
+      if (_phase != CallPhase.declined && _phase != CallPhase.missed) {
+        try {
+          await repository.updateCallStatus(callId: id, status: status);
+        } catch (_) {
+          // Best-effort status update on hangup.
+        }
       }
     }
 

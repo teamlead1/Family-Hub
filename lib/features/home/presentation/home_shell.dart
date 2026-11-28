@@ -11,6 +11,7 @@ import '../../auth/presentation/auth_providers.dart';
 import '../../auth/presentation/edit_profile_screen.dart';
 import '../../board/presentation/board_tab.dart';
 import '../../calls/domain/call_session.dart';
+import '../../calls/data/callkit_service.dart';
 import '../../calls/presentation/call_providers.dart';
 import '../../calls/presentation/incoming_call_screen.dart';
 import '../../chats/presentation/chat_room_screen.dart';
@@ -33,6 +34,17 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _currentIndex = 0;
   final Set<String> _handledIncomingCallIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final callKit = ref.read(callKitServiceProvider);
+      callKit.initialize();
+      await callKit.checkColdStartActiveCall();
+    });
+  }
 
   Future<void> _signOut() async {
     final notificationService = ref.read(notificationServiceProvider);

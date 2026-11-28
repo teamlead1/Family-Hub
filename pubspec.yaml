@@ -55,6 +55,7 @@ dependencies:
   open_filex: ^4.6.0
   flutter_webrtc: ^1.7.0
   permission_handler: ^12.0.1
+  flutter_callkit_incoming: ^3.1.6
 
 dev_dependencies:
   flutter_test:

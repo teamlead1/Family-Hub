@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../features/calls/data/callkit_service.dart';
 import '../supabase/supabase_providers.dart';
 import 'notification_providers.dart';
 
@@ -22,6 +23,16 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     await Firebase.initializeApp();
   } catch (e) {
     debugPrint('FCM background Firebase init skipped: $e');
+  }
+
+  final type = message.data['type'] as String?;
+  if (type == 'incoming_call') {
+    await showCallKitIncomingFromData(message.data);
+  } else if (type == 'call_ended') {
+    final callId = (message.data['call_id'] as String?)?.trim() ?? '';
+    if (callId.isNotEmpty) {
+      await endCallKitById(callId);
+    }
   }
 }
 
@@ -173,6 +184,19 @@ class NotificationService {
   }
 
   Future<void> _handleForegroundMessage(RemoteMessage message) async {
+    final msgType = message.data['type'] as String?;
+    if (msgType == 'incoming_call') {
+      // Foreground ringing is handled by HomeShell's Realtime incomingCallsProvider.
+      return;
+    }
+    if (msgType == 'call_ended') {
+      final callId = (message.data['call_id'] as String?)?.trim() ?? '';
+      if (callId.isNotEmpty) {
+        await endCallKitById(callId);
+      }
+      return;
+    }
+
     final target = NotificationChatTarget.fromData(message.data);
     final activeRoomKey = _ref.read(activeChatRoomKeyProvider);
 

@@ -71,6 +71,16 @@ class CallRepository {
     });
   }
 
+  Future<CallSession?> getCallById(String callId) async {
+    final row = await _client
+        .from('call_sessions')
+        .select()
+        .eq('id', callId)
+        .maybeSingle();
+    if (row == null) return null;
+    return CallSession.fromMap(row);
+  }
+
   Stream<CallSession?> watchCall(String callId) {
     return _client
         .from('call_sessions')
