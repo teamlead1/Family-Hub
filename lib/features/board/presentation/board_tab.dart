@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/widgets/empty_state_view.dart';
+import '../../../core/widgets/pressable_scale.dart';
+import '../../../core/widgets/shimmer_box.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/pinned_note.dart';
 import 'board_providers.dart';
@@ -175,7 +177,7 @@ class _BoardTabState extends ConsumerState<BoardTab> {
           ),
           Expanded(
             child: notesAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
+              loading: () => const BoardSkeletonView(),
               error: (error, _) => Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -211,15 +213,24 @@ class _BoardTabState extends ConsumerState<BoardTab> {
                     ref.invalidate(pinnedNotesProvider(widget.circle.id));
                   },
                   child: ListView.separated(
+                    // ignore: deprecated_member_use
+                    cacheExtent: 600,
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 92),
                     itemCount: filtered.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
                     itemBuilder: (context, index) {
                       final note = filtered[index];
-                      return _PinnedNoteCard(
-                        note: note,
-                        onEdit: () => _showNoteDialog(existing: note),
-                        onDelete: () => _deleteNote(note),
+                      return StaggeredFadeSlide(
+                        index: index,
+                        child: PressableScale(
+                          child: RepaintBoundary(
+                            child: _PinnedNoteCard(
+                              note: note,
+                              onEdit: () => _showNoteDialog(existing: note),
+                              onDelete: () => _deleteNote(note),
+                            ),
+                          ),
+                        ),
                       );
                     },
                   ),

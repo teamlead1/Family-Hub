@@ -7,6 +7,79 @@ import '../data/chat_repository.dart';
 import '../domain/chat_message.dart';
 import '../domain/message_reaction.dart';
 
+/// Represents an in-flight or failed optimistic text message.
+class PendingChatMessage {
+  const PendingChatMessage({
+    required this.message,
+    this.isFailed = false,
+  });
+
+  final ChatMessage message;
+  final bool isFailed;
+
+  PendingChatMessage copyWith({bool? isFailed}) {
+    return PendingChatMessage(
+      message: message,
+      isFailed: isFailed ?? this.isFailed,
+    );
+  }
+}
+
+class OptimisticMessagesNotifier
+    extends StateNotifier<List<PendingChatMessage>> {
+  OptimisticMessagesNotifier() : super(const []);
+
+  void addPending(ChatMessage message) {
+    state = [...state, PendingChatMessage(message: message)];
+  }
+
+  void markFailed(String tempId) {
+    state = [
+      for (final p in state)
+        if (p.message.id == tempId) p.copyWith(isFailed: true) else p,
+    ];
+  }
+
+  void markRetrying(String tempId) {
+    state = [
+      for (final p in state)
+        if (p.message.id == tempId) p.copyWith(isFailed: false) else p,
+    ];
+  }
+
+  void remove(String tempId) {
+    state = state.where((p) => p.message.id != tempId).toList();
+  }
+}
+
+/// Optimistic outgoing text messages keyed by `circleId`.
+final optimisticMessagesProvider = StateNotifierProvider.family<
+    OptimisticMessagesNotifier, List<PendingChatMessage>, String>(
+  (ref, circleId) => OptimisticMessagesNotifier(),
+);
+
+class OptimisticReactionsNotifier
+    extends StateNotifier<Map<String, String?>> {
+  OptimisticReactionsNotifier() : super(const {});
+
+  /// Sets an optimistic emoji for [messageId] (`''` = removed).
+  void setOptimistic(String messageId, String emoji) {
+    state = {...state, messageId: emoji};
+  }
+
+  void clear(String messageId) {
+    if (!state.containsKey(messageId)) return;
+    final next = {...state}..remove(messageId);
+    state = next;
+  }
+}
+
+/// Optimistic emoji reaction overrides keyed by `circleId` -> `messageId -> emoji`.
+final optimisticReactionsProvider = StateNotifierProvider.family<
+    OptimisticReactionsNotifier, Map<String, String?>, String>(
+  (ref, circleId) => OptimisticReactionsNotifier(),
+);
+
 final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   return ChatRepository(ref.watch(supabaseClientProvider));
 });

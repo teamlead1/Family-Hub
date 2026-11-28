@@ -6,6 +6,26 @@ import '../../../core/supabase/supabase_providers.dart';
 import '../data/lists_repository.dart';
 import '../domain/list_item.dart';
 
+class OptimisticListTogglesNotifier extends StateNotifier<Map<String, bool>> {
+  OptimisticListTogglesNotifier() : super(const {});
+
+  void setToggle(String itemId, bool isChecked) {
+    state = {...state, itemId: isChecked};
+  }
+
+  void clear(String itemId) {
+    if (!state.containsKey(itemId)) return;
+    final next = {...state}..remove(itemId);
+    state = next;
+  }
+}
+
+/// Optimistic checklist toggle overrides keyed by `circleId` -> `itemId -> isChecked`.
+final optimisticListTogglesProvider = StateNotifierProvider.family<
+    OptimisticListTogglesNotifier, Map<String, bool>, String>(
+  (ref, circleId) => OptimisticListTogglesNotifier(),
+);
+
 final listsRepositoryProvider = Provider<ListsRepository>((ref) {
   return ListsRepository(ref.watch(supabaseClientProvider));
 });

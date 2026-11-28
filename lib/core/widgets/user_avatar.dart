@@ -76,6 +76,7 @@ class UserAvatar extends StatelessWidget {
     } else if (!isNetworkUrl) {
       avatar = _buildFunnyBadge(fallbackPreset, theme.brightness);
     } else {
+      final cachePx = (radius * 2 * 3).round();
       avatar = CircleAvatar(
         radius: radius,
         backgroundColor: fallbackPreset.backgroundFor(theme.brightness),
@@ -84,6 +85,8 @@ class UserAvatar extends StatelessWidget {
             imageUrl: url,
             width: radius * 2,
             height: radius * 2,
+            memCacheWidth: cachePx,
+            memCacheHeight: cachePx,
             fit: BoxFit.cover,
             placeholder: (_, _) => _buildEmojiText(fallbackPreset),
             errorWidget: (_, _, _) => _buildEmojiText(fallbackPreset),

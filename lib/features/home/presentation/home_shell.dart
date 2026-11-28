@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/cache/local_cache_service.dart';
+import '../../../core/navigation/app_page_route.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
 import '../../../core/widgets/user_avatar.dart';
@@ -199,7 +200,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     if (!mounted) return;
     setState(() => _currentIndex = 0);
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      AppPageRoute<void>(
         builder: (_) => ChatRoomScreen(
           circle: widget.circle,
           title: title,
@@ -213,7 +214,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isOnline = ref.watch(isOnlineProvider).valueOrNull ?? true;
+    final isOnline =
+        ref.watch(isOnlineProvider.select((v) => v.valueOrNull ?? true));
     final profile = ref.watch(currentProfileProvider).valueOrNull;
 
     final pendingTarget = ref.watch(pendingNotificationRouteProvider);
@@ -273,7 +275,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             tooltip: 'Circle Members',
             icon: const Icon(Icons.group_outlined),
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
+              AppPageRoute<void>(
                 builder: (_) => CircleMembersScreen(circle: widget.circle),
               ),
             ),
@@ -281,7 +283,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           IconButton(
             tooltip: 'Profile & Theme',
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
+              AppPageRoute<void>(
                 builder: (_) => EditProfileScreen(initialProfile: profile),
               ),
             ),
@@ -302,32 +304,43 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       ),
       body: Column(
         children: [
-          if (!isOnline)
-            Material(
-              color: scheme.surfaceContainerHighest,
-              child: Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.cloud_off_rounded,
-                      size: 16,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Offline — showing saved data',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            child: AnimatedOpacity(
+              opacity: isOnline ? 0.0 : 1.0,
+              duration: const Duration(milliseconds: 180),
+              child: isOnline
+                  ? const SizedBox.shrink()
+                  : Material(
+                      color: scheme.surfaceContainerHighest,
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.cloud_off_rounded,
+                              size: 16,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Offline — showing saved data',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ],
-                ),
-              ),
             ),
+          ),
           Expanded(
             child: IndexedStack(
               index: _currentIndex,

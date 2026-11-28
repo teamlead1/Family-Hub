@@ -13,6 +13,7 @@ import 'package:intl/intl.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
 import '../../../core/widgets/empty_state_view.dart';
+import '../../../core/widgets/pressable_scale.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
@@ -47,7 +48,6 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   final _scrollController = ScrollController();
   final _imagePicker = ImagePicker();
   final Set<String> _markedIds = {};
-  bool _isSending = false;
   bool _isUploadingAttachment = false;
   bool _hasText = false;
   bool _showScrollToBottom = false;
@@ -116,6 +116,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final toMark = visible
         .where(
           (m) =>
+              !m.id.startsWith('pending_') &&
               !m.isRead &&
               m.senderId != currentUserId &&
               !_markedIds.contains(m.id),
@@ -133,31 +134,52 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
   Future<void> _send() async {
     final text = _messageController.text.trim();
-    if (text.isEmpty || _isSending || _isUploadingAttachment) return;
+    final currentUserId = ref.read(currentUserProvider)?.id;
+    if (text.isEmpty || _isUploadingAttachment || currentUserId == null) return;
 
     HapticFeedback.lightImpact();
-    setState(() => _isSending = true);
     _messageController.clear();
 
+    final tempId = 'pending_${DateTime.now().microsecondsSinceEpoch}';
+    final pendingMsg = ChatMessage(
+      id: tempId,
+      circleId: widget.circle.id,
+      senderId: currentUserId,
+      receiverId: widget.peerUserId,
+      content: text,
+      isRead: false,
+      createdAt: DateTime.now(),
+    );
+
+    final notifier =
+        ref.read(optimisticMessagesProvider(widget.circle.id).notifier);
+    notifier.addPending(pendingMsg);
+    _scrollToBottom();
+
+    await _dispatchPendingMessage(pendingMsg);
+  }
+
+  Future<void> _dispatchPendingMessage(ChatMessage pendingMsg) async {
+    final notifier =
+        ref.read(optimisticMessagesProvider(widget.circle.id).notifier);
     try {
       await ref.read(chatRepositoryProvider).sendMessage(
             circleId: widget.circle.id,
-            content: text,
+            content: pendingMsg.content,
             receiverId: widget.peerUserId,
           );
-      _scrollToBottom();
-    } catch (e) {
-      if (!mounted) return;
-      _messageController.text = text;
-      showActionErrorSnackBar(
-        context,
-        e,
-        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
-        fallbackPrefix: 'Failed to send message',
-      );
-    } finally {
-      if (mounted) setState(() => _isSending = false);
+      notifier.remove(pendingMsg.id);
+    } catch (_) {
+      notifier.markFailed(pendingMsg.id);
     }
+  }
+
+  Future<void> _retryPendingMessage(PendingChatMessage pending) async {
+    HapticFeedback.lightImpact();
+    ref
+        .read(optimisticMessagesProvider(widget.circle.id).notifier)
+        .markRetrying(pending.message.id);
+    await _dispatchPendingMessage(pending.message);
   }
 
   Future<void> _showAttachmentGridSheet() async {
@@ -455,19 +477,51 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     }
   }
 
+  Future<void> _toggleReactionOptimistic({
+    required String messageId,
+    required String emoji,
+    required String? currentActiveEmoji,
+  }) async {
+    final notifier =
+        ref.read(optimisticReactionsProvider(widget.circle.id).notifier);
+    final nextEmoji = currentActiveEmoji == emoji ? '' : emoji;
+    notifier.setOptimistic(messageId, nextEmoji);
+
+    try {
+      await ref.read(chatRepositoryProvider).toggleReaction(
+            messageId: messageId,
+            circleId: widget.circle.id,
+            emoji: emoji,
+          );
+      notifier.clear(messageId);
+    } catch (e) {
+      notifier.clear(messageId);
+      if (!mounted) return;
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Could not react',
+      );
+    }
+  }
+
   Future<void> _showMessageOptions(
     ChatMessage message, {
     required bool isMe,
     required List<MessageReaction> reactions,
     required String? currentUserId,
   }) async {
+    if (message.id.startsWith('pending_')) return;
+
     HapticFeedback.mediumImpact();
     final myEmoji = reactions
         .where((r) => r.userId == currentUserId)
         .map((r) => r.emoji)
         .firstOrNull;
 
-    final remaining = _deleteWindow - DateTime.now().difference(message.createdAt);
+    final remaining =
+        _deleteWindow - DateTime.now().difference(message.createdAt);
     final canDelete = isMe && remaining > Duration.zero;
     final minsLeft = remaining.inMinutes;
     final timeLeftLabel = minsLeft >= 1 ? '${minsLeft}m left' : '<1m left';
@@ -499,41 +553,30 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: _reactionEmojis.map((emoji) {
                       final isActive = emoji == myEmoji;
-                      return GestureDetector(
-                        onTap: () async {
-                          HapticFeedback.selectionClick();
-                          Navigator.pop(sheetContext);
-                          try {
-                            await ref
-                                .read(chatRepositoryProvider)
-                                .toggleReaction(
-                                  messageId: message.id,
-                                  circleId: widget.circle.id,
-                                  emoji: emoji,
-                                );
-                          } catch (e) {
-                            if (!mounted) return;
-                            showActionErrorSnackBar(
-                              context,
-                              e,
-                              isOnline:
-                                  ref.read(isOnlineProvider).valueOrNull ??
-                                      true,
-                              fallbackPrefix: 'Could not react',
+                      return PressableScale(
+                        scaleDown: 0.9,
+                        child: GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            Navigator.pop(sheetContext);
+                            _toggleReactionOptimistic(
+                              messageId: message.id,
+                              emoji: emoji,
+                              currentActiveEmoji: myEmoji,
                             );
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: isActive
-                                ? scheme.primaryContainer
-                                : Colors.transparent,
-                            shape: BoxShape.circle,
-                          ),
-                          child: Text(
-                            emoji,
-                            style: const TextStyle(fontSize: 26),
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: isActive
+                                  ? scheme.primaryContainer
+                                  : Colors.transparent,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Text(
+                              emoji,
+                              style: const TextStyle(fontSize: 26),
+                            ),
                           ),
                         ),
                       );
@@ -647,6 +690,29 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     return DateFormat('MMM d').format(date);
   }
 
+  List<MessageReaction> _mergeReactions(
+    String messageId,
+    List<MessageReaction> base,
+    String? optimisticEmoji,
+    String? currentUserId,
+  ) {
+    if (optimisticEmoji == null || currentUserId == null) return base;
+    final filtered = base.where((r) => r.userId != currentUserId).toList();
+    if (optimisticEmoji.isNotEmpty) {
+      filtered.add(
+        MessageReaction(
+          id: 'optimistic_$messageId',
+          messageId: messageId,
+          circleId: widget.circle.id,
+          userId: currentUserId,
+          emoji: optimisticEmoji,
+          createdAt: DateTime.now(),
+        ),
+      );
+    }
+    return filtered;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -659,9 +725,14 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final memberMap = {for (final m in members) m.userId: m};
     final messagesAsync =
         ref.watch(circleMessagesStreamProvider(widget.circle.id));
-    final reactionsMap =
-        ref.watch(circleReactionsProvider(widget.circle.id)).valueOrNull ??
-            const <String, List<MessageReaction>>{};
+    final pendingList =
+        ref.watch(optimisticMessagesProvider(widget.circle.id));
+    final reactionsMap = ref.watch(
+      circleReactionsProvider(widget.circle.id)
+          .select((v) => v.valueOrNull ?? const <String, List<MessageReaction>>{}),
+    );
+    final optimisticReactions =
+        ref.watch(optimisticReactionsProvider(widget.circle.id));
     final isGroupChat = widget.peerUserId == null;
 
     return Scaffold(
@@ -692,11 +763,36 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                     child: Text('Error loading messages: $error'),
                   ),
                   data: (allMessages) {
-                    final messages =
+                    final streamed =
                         _filterMessages(allMessages, currentUserId);
-                    _markUnreadAsRead(messages, currentUserId);
+                    _markUnreadAsRead(streamed, currentUserId);
 
-                    if (messages.isEmpty) {
+                    final roomPending = pendingList.where((p) {
+                      final matchesRoom = widget.peerUserId == null
+                          ? p.message.receiverId == null
+                          : p.message.receiverId == widget.peerUserId;
+                      if (!matchesRoom) return false;
+                      final alreadyArrived = streamed.any(
+                        (s) =>
+                            s.senderId == p.message.senderId &&
+                            s.content == p.message.content &&
+                            s.createdAt
+                                    .difference(p.message.createdAt)
+                                    .abs() <
+                                const Duration(seconds: 10),
+                      );
+                      return !alreadyArrived;
+                    }).toList();
+
+                    final pendingById = {
+                      for (final p in roomPending) p.message.id: p,
+                    };
+                    final combined = [
+                      ...streamed,
+                      ...roomPending.map((p) => p.message),
+                    ];
+
+                    if (combined.isEmpty) {
                       return EmptyStateView(
                         icon: Icons.chat_bubble_outline_rounded,
                         title: 'No messages yet',
@@ -708,14 +804,16 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
                     return ListView.builder(
                       controller: _scrollController,
+                      // ignore: deprecated_member_use
+                      cacheExtent: 600,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 16,
                       ),
-                      itemCount: messages.length,
+                      itemCount: combined.length,
                       itemBuilder: (context, index) {
-                        final msg = messages[index];
-                        final prev = index > 0 ? messages[index - 1] : null;
+                        final msg = combined[index];
+                        final prev = index > 0 ? combined[index - 1] : null;
                         final showDateDivider = prev == null ||
                             !_isSameCalendarDay(prev.createdAt, msg.createdAt);
                         final isGroupedWithPrevious = prev != null &&
@@ -733,8 +831,13 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                             resolvedProfile?.displayName.trim() ?? '';
                         final senderName =
                             rawName.isNotEmpty ? rawName : 'Family Member';
-                        final msgReactions =
-                            reactionsMap[msg.id] ?? const <MessageReaction>[];
+                        final msgReactions = _mergeReactions(
+                          msg.id,
+                          reactionsMap[msg.id] ?? const <MessageReaction>[],
+                          optimisticReactions[msg.id],
+                          currentUserId,
+                        );
+                        final pendingItem = pendingById[msg.id];
 
                         return _AnimatedMessageEntry(
                           key: ValueKey(msg.id),
@@ -752,19 +855,29 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                   reactions: msgReactions,
                                   currentUserId: currentUserId,
                                 ),
-                                child: _MessageBubble(
-                                  message: msg,
-                                  isMe: isMe,
-                                  showGroupIdentity: isGroupChat,
-                                  senderName: senderName,
-                                  senderSeed: msg.senderId,
-                                  senderAvatarUrl: resolvedProfile?.avatarUrl,
-                                  reactions: msgReactions,
-                                  currentUserId: currentUserId,
-                                  onTapReactions: () => showWhoReactedSheet(
-                                    context,
+                                child: RepaintBoundary(
+                                  child: _MessageBubble(
+                                    message: msg,
+                                    isMe: isMe,
+                                    isPending: pendingItem != null &&
+                                        !pendingItem.isFailed,
+                                    isFailed: pendingItem?.isFailed ?? false,
+                                    onRetry: pendingItem != null
+                                        ? () =>
+                                            _retryPendingMessage(pendingItem)
+                                        : null,
+                                    showGroupIdentity: isGroupChat,
+                                    senderName: senderName,
+                                    senderSeed: msg.senderId,
+                                    senderAvatarUrl:
+                                        resolvedProfile?.avatarUrl,
                                     reactions: msgReactions,
-                                    memberMap: memberMap,
+                                    currentUserId: currentUserId,
+                                    onTapReactions: () => showWhoReactedSheet(
+                                      context,
+                                      reactions: msgReactions,
+                                      memberMap: memberMap,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -854,11 +967,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                         duration: const Duration(milliseconds: 180),
                         child: IconButton.filled(
                           key: ValueKey(_hasText),
-                          onPressed: (_isSending ||
-                                  _isUploadingAttachment ||
-                                  !_hasText)
-                              ? null
-                              : _send,
+                          onPressed:
+                              (_isUploadingAttachment || !_hasText) ? null : _send,
                           style: IconButton.styleFrom(
                             shape: const CircleBorder(),
                           ),
@@ -893,29 +1003,31 @@ class _AttachmentOption extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 54,
-            height: 54,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(16),
+    return PressableScale(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 54,
+              height: 54,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Icon(icon, color: color, size: 26),
             ),
-            child: Icon(icon, color: color, size: 26),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: theme.textTheme.labelMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+            const SizedBox(height: 6),
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -985,17 +1097,23 @@ class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.message,
     required this.isMe,
+    required this.isPending,
+    required this.isFailed,
     required this.showGroupIdentity,
     required this.senderName,
     required this.senderSeed,
     required this.reactions,
     required this.currentUserId,
     required this.onTapReactions,
+    this.onRetry,
     this.senderAvatarUrl,
   });
 
   final ChatMessage message;
   final bool isMe;
+  final bool isPending;
+  final bool isFailed;
+  final VoidCallback? onRetry;
   final bool showGroupIdentity;
   final String senderName;
   final String senderSeed;
@@ -1116,21 +1234,50 @@ class _MessageBubble extends StatelessWidget {
                   ),
                   if (isMe) ...[
                     const SizedBox(width: 4),
-                    Icon(
-                      message.isRead
-                          ? Icons.done_all_rounded
-                          : Icons.done_rounded,
-                      size: 14,
-                      color: message.isRead
-                          ? scheme.primary
-                          : textColor.withValues(alpha: 0.68),
-                    ),
+                    if (isFailed)
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 14,
+                        color: scheme.error,
+                      )
+                    else if (isPending)
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 14,
+                        color: textColor.withValues(alpha: 0.68),
+                      )
+                    else
+                      Icon(
+                        message.isRead
+                            ? Icons.done_all_rounded
+                            : Icons.done_rounded,
+                        size: 14,
+                        color: message.isRead
+                            ? scheme.primary
+                            : textColor.withValues(alpha: 0.68),
+                      ),
                   ],
                 ],
               ),
             ],
           ),
         ),
+        if (isFailed && onRetry != null)
+          TextButton.icon(
+            onPressed: onRetry,
+            icon: Icon(Icons.refresh_rounded, size: 16, color: scheme.error),
+            label: Text(
+              'Tap to Retry',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.error,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          ),
         ReactionPillsRow(
           reactions: reactions,
           currentUserId: currentUserId,
@@ -1226,6 +1373,7 @@ class _ChatImageThumbnail extends ConsumerWidget {
                     const BoxConstraints(maxWidth: 240, maxHeight: 260),
                 child: CachedNetworkImage(
                   imageUrl: signedUrl,
+                  memCacheWidth: 720,
                   fit: BoxFit.cover,
                   placeholder: (_, _) => const SizedBox(
                     width: 220,

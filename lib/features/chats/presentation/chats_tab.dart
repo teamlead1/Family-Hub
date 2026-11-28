@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/navigation/app_page_route.dart';
 import '../../../core/widgets/empty_state_view.dart';
+import '../../../core/widgets/pressable_scale.dart';
+import '../../../core/widgets/shimmer_box.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
@@ -23,10 +26,12 @@ class ChatsTab extends ConsumerWidget {
     final scheme = theme.colorScheme;
     final currentUserId = ref.watch(currentUserProvider)?.id;
     final membersAsync = ref.watch(circleMembersProvider(circle.id));
-    final messagesAsync = ref.watch(circleMessagesStreamProvider(circle.id));
+    final messages =
+        ref.watch(circleMessagesStreamProvider(circle.id)).valueOrNull ??
+            const <ChatMessage>[];
 
     return membersAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
+      loading: () => const ChatsSkeletonView(),
       error: (error, _) => Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -45,7 +50,6 @@ class ChatsTab extends ConsumerWidget {
         ),
       ),
       data: (members) {
-        final messages = messagesAsync.valueOrNull ?? const <ChatMessage>[];
         final otherMembers =
             members.where((m) => m.userId != currentUserId).toList();
 
@@ -63,17 +67,22 @@ class ChatsTab extends ConsumerWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              _FamilyRoomHeroCard(
-                circleName: circle.name,
-                subtitle: _messagePreview(roomLast) ??
-                    'Group chat for everyone in ${circle.name}',
-                timestamp: roomLast?.createdAt,
-                unreadCount: roomUnread,
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ChatRoomScreen(
-                      circle: circle,
-                      title: 'Family Room',
+              StaggeredFadeSlide(
+                index: 0,
+                child: PressableScale(
+                  child: _FamilyRoomHeroCard(
+                    circleName: circle.name,
+                    subtitle: _messagePreview(roomLast) ??
+                        'Group chat for everyone in ${circle.name}',
+                    timestamp: roomLast?.createdAt,
+                    unreadCount: roomUnread,
+                    onTap: () => Navigator.of(context).push(
+                      AppPageRoute<void>(
+                        builder: (_) => ChatRoomScreen(
+                          circle: circle,
+                          title: 'Family Room',
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -98,7 +107,8 @@ class ChatsTab extends ConsumerWidget {
                       'Share invite code ${circle.inviteCode} so family members can join and message 1-on-1.',
                 )
               else
-                ...otherMembers.map((member) {
+                ...List.generate(otherMembers.length, (index) {
+                  final member = otherMembers[index];
                   final dmMessages = messages.where((m) {
                     return (m.senderId == currentUserId &&
                             m.receiverId == member.userId) ||
@@ -113,27 +123,32 @@ class ChatsTab extends ConsumerWidget {
                       ? member.profile.displayName
                       : 'Family Member';
 
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Card(
-                      child: _ChatListTile(
-                        title: displayName,
-                        subtitle: _messagePreview(lastDm) ??
-                            'Start a private conversation',
-                        timestamp: lastDm?.createdAt,
-                        unreadCount: unreadDm,
-                        leading: UserAvatar(
-                          displayName: displayName,
-                          avatarUrl: member.profile.avatarUrl,
-                          seed: member.userId,
-                          radius: 22,
-                        ),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => ChatRoomScreen(
-                              circle: circle,
-                              title: displayName,
-                              peerUserId: member.userId,
+                  return StaggeredFadeSlide(
+                    index: index + 1,
+                    child: PressableScale(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Card(
+                          child: _ChatListTile(
+                            title: displayName,
+                            subtitle: _messagePreview(lastDm) ??
+                                'Start a private conversation',
+                            timestamp: lastDm?.createdAt,
+                            unreadCount: unreadDm,
+                            leading: UserAvatar(
+                              displayName: displayName,
+                              avatarUrl: member.profile.avatarUrl,
+                              seed: member.userId,
+                              radius: 22,
+                            ),
+                            onTap: () => Navigator.of(context).push(
+                              AppPageRoute<void>(
+                                builder: (_) => ChatRoomScreen(
+                                  circle: circle,
+                                  title: displayName,
+                                  peerUserId: member.userId,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -171,7 +186,7 @@ class _FamilyRoomHeroCard extends StatelessWidget {
     final timeFormat = DateFormat.jm();
 
     return Material(
-      color: scheme.primaryContainer.withValues(alpha: 0.45),
+      color: Colors.transparent,
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
@@ -180,6 +195,14 @@ class _FamilyRoomHeroCard extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
+            gradient: LinearGradient(
+              colors: [
+                scheme.primaryContainer.withValues(alpha: 0.65),
+                scheme.secondaryContainer.withValues(alpha: 0.45),
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
             border: Border.all(
               color: scheme.primary.withValues(alpha: 0.25),
             ),

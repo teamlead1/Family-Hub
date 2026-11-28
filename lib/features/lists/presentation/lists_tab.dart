@@ -4,11 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/widgets/empty_state_view.dart';
+import '../../../core/widgets/pressable_scale.dart';
+import '../../../core/widgets/shimmer_box.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/list_item.dart';
 import 'lists_providers.dart';
 
-/// Real-time shared checklists tab (Groceries, To-Dos, and custom lists).
+/// Real-time shared checklists tab with optimistic toggles.
 class ListsTab extends ConsumerStatefulWidget {
   const ListsTab({super.key, required this.circle});
 
@@ -58,6 +60,29 @@ class _ListsTabState extends ConsumerState<ListsTab> {
     }
   }
 
+  Future<void> _toggleOptimistic(ListItem item, bool nextChecked) async {
+    HapticFeedback.lightImpact();
+    final notifier =
+        ref.read(optimisticListTogglesProvider(widget.circle.id).notifier);
+    notifier.setToggle(item.id, nextChecked);
+
+    try {
+      await ref.read(listsRepositoryProvider).toggleItem(
+            itemId: item.id,
+            isChecked: nextChecked,
+          );
+    } catch (e) {
+      notifier.clear(item.id);
+      if (!mounted) return;
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Failed to update item',
+      );
+    }
+  }
+
   Future<void> _promptNewList() async {
     final controller = TextEditingController();
     final name = await showDialog<String>(
@@ -95,9 +120,11 @@ class _ListsTabState extends ConsumerState<ListsTab> {
     final scheme = theme.colorScheme;
     final itemsAsync =
         ref.watch(circleListItemsStreamProvider(widget.circle.id));
+    final optimisticToggles =
+        ref.watch(optimisticListTogglesProvider(widget.circle.id));
 
     return itemsAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
+      loading: () => const ListsSkeletonView(),
       error: (error, _) => Center(
         child: Text('Error loading lists: $error'),
       ),
@@ -110,6 +137,19 @@ class _ListsTabState extends ConsumerState<ListsTab> {
 
         final visibleItems = allItems
             .where((item) => item.listName == _selectedList)
+            .map((item) {
+              final override = optimisticToggles[item.id];
+              if (override == null || override == item.isChecked) return item;
+              return ListItem(
+                id: item.id,
+                circleId: item.circleId,
+                listName: item.listName,
+                label: item.label,
+                isChecked: override,
+                updatedBy: item.updatedBy,
+                createdAt: item.createdAt,
+              );
+            })
             .toList()
           ..sort((a, b) {
             if (a.isChecked != b.isChecked) {
@@ -178,10 +218,15 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                     const SizedBox(height: 6),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(8),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 6,
-                        backgroundColor: scheme.surfaceContainerHighest,
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(begin: 0, end: progress),
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        builder: (context, value, _) => LinearProgressIndicator(
+                          value: value,
+                          minHeight: 6,
+                          backgroundColor: scheme.surfaceContainerHighest,
+                        ),
                       ),
                     ),
                   ],
@@ -218,52 +263,41 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                           'Add items above to share a live checklist with your circle.',
                     )
                   : ListView.separated(
+                      // ignore: deprecated_member_use
+                      cacheExtent: 600,
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                       itemCount: visibleItems.length,
                       separatorBuilder: (_, _) => const SizedBox(height: 8),
                       itemBuilder: (context, index) {
                         final item = visibleItems[index];
-                        return _ChecklistRow(
-                          key: ValueKey(item.id),
-                          item: item,
-                          onToggle: (checked) async {
-                            HapticFeedback.lightImpact();
-                            try {
-                              await ref
-                                  .read(listsRepositoryProvider)
-                                  .toggleItem(
-                                    itemId: item.id,
-                                    isChecked: checked,
+                        return StaggeredFadeSlide(
+                          index: index,
+                          child: RepaintBoundary(
+                            child: _ChecklistRow(
+                              key: ValueKey(item.id),
+                              item: item,
+                              onToggle: (checked) =>
+                                  _toggleOptimistic(item, checked),
+                              onDelete: () async {
+                                try {
+                                  await ref
+                                      .read(listsRepositoryProvider)
+                                      .deleteItem(item.id);
+                                } catch (e) {
+                                  if (!context.mounted) return;
+                                  showActionErrorSnackBar(
+                                    context,
+                                    e,
+                                    isOnline: ref
+                                            .read(isOnlineProvider)
+                                            .valueOrNull ??
+                                        true,
+                                    fallbackPrefix: 'Failed to delete item',
                                   );
-                            } catch (e) {
-                              if (!context.mounted) return;
-                              showActionErrorSnackBar(
-                                context,
-                                e,
-                                isOnline:
-                                    ref.read(isOnlineProvider).valueOrNull ??
-                                        true,
-                                fallbackPrefix: 'Failed to update item',
-                              );
-                            }
-                          },
-                          onDelete: () async {
-                            try {
-                              await ref
-                                  .read(listsRepositoryProvider)
-                                  .deleteItem(item.id);
-                            } catch (e) {
-                              if (!context.mounted) return;
-                              showActionErrorSnackBar(
-                                context,
-                                e,
-                                isOnline:
-                                    ref.read(isOnlineProvider).valueOrNull ??
-                                        true,
-                                fallbackPrefix: 'Failed to delete item',
-                              );
-                            }
-                          },
+                                }
+                              },
+                            ),
+                          ),
                         );
                       },
                     ),
@@ -315,21 +349,31 @@ class _ChecklistRow extends StatelessWidget {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          leading: Checkbox(
-            value: item.isChecked,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(6),
+          leading: AnimatedScale(
+            scale: item.isChecked ? 1.05 : 1.0,
+            duration: const Duration(milliseconds: 160),
+            child: Checkbox(
+              value: item.isChecked,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(6),
+              ),
+              onChanged: (value) => onToggle(value ?? false),
             ),
-            onChanged: (value) => onToggle(value ?? false),
           ),
-          title: AnimatedDefaultTextStyle(
+          title: AnimatedOpacity(
+            opacity: item.isChecked ? 0.6 : 1.0,
             duration: const Duration(milliseconds: 200),
-            style: (theme.textTheme.bodyLarge ?? const TextStyle()).copyWith(
-              decoration: item.isChecked ? TextDecoration.lineThrough : null,
-              color:
-                  item.isChecked ? scheme.onSurfaceVariant : scheme.onSurface,
+            child: AnimatedDefaultTextStyle(
+              duration: const Duration(milliseconds: 200),
+              style: (theme.textTheme.bodyLarge ?? const TextStyle()).copyWith(
+                decoration:
+                    item.isChecked ? TextDecoration.lineThrough : null,
+                color: item.isChecked
+                    ? scheme.onSurfaceVariant
+                    : scheme.onSurface,
+              ),
+              child: Text(item.label),
             ),
-            child: Text(item.label),
           ),
           trailing: IconButton(
             tooltip: 'Delete item',

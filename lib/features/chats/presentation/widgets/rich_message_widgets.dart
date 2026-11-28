@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../../core/widgets/pressable_scale.dart';
 import '../../../../core/widgets/user_avatar.dart';
 import '../../../circle/domain/circle.dart';
 import '../../domain/chat_message.dart';
@@ -56,9 +57,8 @@ class ReactionPillsRow extends StatelessWidget {
             runSpacing: 4,
             children: counts.entries.map((entry) {
               final isMine = entry.key == myEmoji;
-              return AnimatedScale(
-                scale: 1.0,
-                duration: const Duration(milliseconds: 160),
+              return PressableScale(
+                scaleDown: 0.94,
                 child: Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -165,7 +165,8 @@ class VideoBubbleCard extends ConsumerWidget {
         height: 90,
         child: Center(child: Icon(Icons.videocam_off_outlined, size: 32)),
       ),
-      data: (signedUrl) => GestureDetector(
+      data: (signedUrl) => RepaintBoundary(
+        child: GestureDetector(
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => _FullScreenVideoDialog(
@@ -224,6 +225,7 @@ class VideoBubbleCard extends ConsumerWidget {
               ),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -394,8 +396,9 @@ class _AudioBubblePlayerState extends ConsumerState<AudioBubblePlayer> {
         ? _duration.inMilliseconds.toDouble()
         : 1.0;
 
-    return Container(
-      width: 240,
+    return RepaintBoundary(
+      child: Container(
+        width: 240,
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: scheme.surface.withValues(alpha: 0.72),
@@ -474,6 +477,7 @@ class _AudioBubblePlayerState extends ConsumerState<AudioBubblePlayer> {
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -543,7 +547,8 @@ class _FileBubbleCardState extends ConsumerState<FileBubbleCard> {
         child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
       ),
       error: (_, _) => const Text('File unavailable'),
-      data: (signedUrl) => GestureDetector(
+      data: (signedUrl) => RepaintBoundary(
+        child: GestureDetector(
         onTap: () => _openFile(signedUrl, fileName),
         child: Container(
           width: 230,
@@ -603,6 +608,7 @@ class _FileBubbleCardState extends ConsumerState<FileBubbleCard> {
               ),
             ],
           ),
+        ),
         ),
       ),
     );
