@@ -6,6 +6,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../features/board/domain/pinned_note.dart';
 import '../../features/chats/domain/chat_message.dart';
+import '../../features/chats/domain/message_reaction.dart';
 import '../../features/circle/domain/circle.dart';
 import '../../features/lists/domain/list_item.dart';
 
@@ -54,9 +55,24 @@ class LocalCacheService {
   }
 
   String _messagesKey(String circleId) => 'messages_$circleId';
+  String _reactionsKey(String circleId) => 'reactions_$circleId';
   String _listItemsKey(String circleId) => 'list_items_$circleId';
   String _pinnedNotesKey(String circleId) => 'pinned_notes_$circleId';
   String _membersKey(String circleId) => 'circle_members_$circleId';
+
+  List<MessageReaction> getReactions(String circleId) {
+    return _readList(_reactionsKey(circleId), MessageReaction.fromJson);
+  }
+
+  Future<void> saveReactions(
+    String circleId,
+    List<MessageReaction> reactions,
+  ) async {
+    await _writeList(
+      _reactionsKey(circleId),
+      reactions.map((r) => r.toJson()).toList(),
+    );
+  }
 
   List<ChatMessage> getMessages(String circleId) {
     return _readList(_messagesKey(circleId), ChatMessage.fromJson);

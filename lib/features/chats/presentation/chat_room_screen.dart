@@ -1,9 +1,12 @@
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
@@ -15,7 +18,9 @@ import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
 import '../domain/chat_message.dart';
+import '../domain/message_reaction.dart';
 import 'chat_providers.dart';
+import 'widgets/rich_message_widgets.dart';
 
 /// Real-time chat room for either Family Room (`peerUserId == null`) or 1-on-1 DM.
 class ChatRoomScreen extends ConsumerStatefulWidget {
@@ -36,13 +41,14 @@ class ChatRoomScreen extends ConsumerStatefulWidget {
 
 class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   static const _deleteWindow = Duration(minutes: 5);
+  static const _reactionEmojis = ['❤️', '😂', '👍', '😮', '🙏'];
 
   final _messageController = TextEditingController();
   final _scrollController = ScrollController();
   final _imagePicker = ImagePicker();
   final Set<String> _markedIds = {};
   bool _isSending = false;
-  bool _isUploadingImage = false;
+  bool _isUploadingAttachment = false;
   bool _hasText = false;
   bool _showScrollToBottom = false;
   late final StateController<String?> _activeRoomController;
@@ -127,7 +133,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
   Future<void> _send() async {
     final text = _messageController.text.trim();
-    if (text.isEmpty || _isSending || _isUploadingImage) return;
+    if (text.isEmpty || _isSending || _isUploadingAttachment) return;
 
     HapticFeedback.lightImpact();
     setState(() => _isSending = true);
@@ -154,37 +160,92 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     }
   }
 
-  Future<void> _showImageSourceSheet() async {
-    if (_isUploadingImage) return;
+  Future<void> _showAttachmentGridSheet() async {
+    if (_isUploadingAttachment) return;
 
-    final source = await showModalBottomSheet<ImageSource>(
+    await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.camera_alt_outlined),
-              title: const Text('Camera'),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Gallery'),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
-    );
+      builder: (sheetContext) {
+        final scheme = Theme.of(sheetContext).colorScheme;
+        final items = [
+          _AttachmentOption(
+            icon: Icons.photo_camera_outlined,
+            label: 'Photo',
+            color: scheme.primary,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _pickImageSource();
+            },
+          ),
+          _AttachmentOption(
+            icon: Icons.videocam_outlined,
+            label: 'Video',
+            color: scheme.secondary,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _pickVideoSource();
+            },
+          ),
+          _AttachmentOption(
+            icon: Icons.music_note_outlined,
+            label: 'Audio',
+            color: scheme.tertiary,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _pickAudioOrFile(isAudio: true);
+            },
+          ),
+          _AttachmentOption(
+            icon: Icons.description_outlined,
+            label: 'File / PDF',
+            color: scheme.primary,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _pickAudioOrFile(isAudio: false);
+            },
+          ),
+          _AttachmentOption(
+            icon: Icons.location_on_outlined,
+            label: 'Location',
+            color: scheme.secondary,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _shareCurrentLocation();
+            },
+          ),
+          _AttachmentOption(
+            icon: Icons.contacts_outlined,
+            label: 'Contact',
+            color: scheme.tertiary,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _shareContact();
+            },
+          ),
+        ];
 
-    if (source != null) {
-      await _pickAndUploadImage(source);
-    }
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: GridView.count(
+              shrinkWrap: true,
+              crossAxisCount: 3,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 12,
+              childAspectRatio: 1.05,
+              children: items,
+            ),
+          ),
+        );
+      },
+    );
   }
 
-  Future<void> _pickAndUploadImage(ImageSource source) async {
+  Future<void> _pickImageSource() async {
+    final source = await _showCameraGallerySheet(title: 'Send Photo');
+    if (source == null) return;
+
     final picked = await _imagePicker.pickImage(
       source: source,
       maxWidth: 1280,
@@ -193,21 +254,96 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
     if (picked == null || !mounted) return;
 
+    await _uploadMedia(
+      file: File(picked.path),
+      attachmentType: 'image',
+      fileName: picked.name,
+    );
+  }
+
+  Future<void> _pickVideoSource() async {
+    final source = await _showCameraGallerySheet(title: 'Send Video');
+    if (source == null) return;
+
+    final picked = await _imagePicker.pickVideo(
+      source: source,
+      maxDuration: const Duration(minutes: 2),
+    );
+    if (picked == null || !mounted) return;
+
+    await _uploadMedia(
+      file: File(picked.path),
+      attachmentType: 'video',
+      fileName: picked.name,
+    );
+  }
+
+  Future<ImageSource?> _showCameraGallerySheet({required String title}) {
+    return showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: Text('$title from Camera'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: Text('$title from Gallery'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAudioOrFile({required bool isAudio}) async {
+    final result = await FilePicker.platform.pickFiles(
+      type: isAudio ? FileType.audio : FileType.any,
+      withData: false,
+    );
+    final picked = result?.files.singleOrNull;
+    if (picked == null || picked.path == null || !mounted) return;
+
+    await _uploadMedia(
+      file: File(picked.path!),
+      attachmentType: isAudio ? 'audio' : 'file',
+      fileName: picked.name,
+    );
+  }
+
+  Future<void> _uploadMedia({
+    required File file,
+    required String attachmentType,
+    required String fileName,
+  }) async {
     HapticFeedback.lightImpact();
     final caption = _messageController.text.trim();
     if (caption.isNotEmpty) {
       _messageController.clear();
     }
 
-    setState(() => _isUploadingImage = true);
+    setState(() => _isUploadingAttachment = true);
     try {
-      await ref.read(chatRepositoryProvider).uploadAndSendImage(
+      await ref.read(chatRepositoryProvider).sendMediaMessage(
             circleId: widget.circle.id,
-            file: File(picked.path),
+            file: file,
+            attachmentType: attachmentType,
+            fileName: fileName,
             receiverId: widget.peerUserId,
             caption: caption,
           );
       _scrollToBottom();
+    } on ArgumentError catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message.toString())),
+      );
     } catch (e) {
       if (!mounted) return;
       if (caption.isNotEmpty && _messageController.text.isEmpty) {
@@ -217,17 +353,123 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
         context,
         e,
         isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
-        fallbackPrefix: 'Failed to upload image',
+        fallbackPrefix: 'Failed to send attachment',
       );
     } finally {
-      if (mounted) setState(() => _isUploadingImage = false);
+      if (mounted) setState(() => _isUploadingAttachment = false);
     }
   }
 
-  Future<void> _showMessageOptions(ChatMessage message) async {
+  Future<void> _shareCurrentLocation() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please enable Location Services.')),
+        );
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Location permission denied.')),
+        );
+        return;
+      }
+
+      setState(() => _isUploadingAttachment = true);
+      final pos = await Geolocator.getCurrentPosition();
+      await ref.read(chatRepositoryProvider).sendLocationMessage(
+            circleId: widget.circle.id,
+            lat: pos.latitude,
+            lng: pos.longitude,
+            receiverId: widget.peerUserId,
+          );
+      HapticFeedback.lightImpact();
+      _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Could not share location',
+      );
+    } finally {
+      if (mounted) setState(() => _isUploadingAttachment = false);
+    }
+  }
+
+  Future<void> _shareContact() async {
+    try {
+      final granted = await FlutterContacts.requestPermission(readonly: true);
+      if (!granted) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Contacts permission denied.')),
+        );
+        return;
+      }
+
+      final contact = await FlutterContacts.openExternalPick();
+      if (contact == null || !mounted) return;
+
+      final name = contact.displayName.trim().isNotEmpty
+          ? contact.displayName.trim()
+          : 'Contact';
+      final phone = contact.phones.isNotEmpty
+          ? contact.phones.first.number.trim()
+          : '';
+
+      if (phone.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Selected contact has no phone number.'),
+          ),
+        );
+        return;
+      }
+
+      await ref.read(chatRepositoryProvider).sendContactMessage(
+            circleId: widget.circle.id,
+            name: name,
+            phone: phone,
+            receiverId: widget.peerUserId,
+          );
+      HapticFeedback.lightImpact();
+      _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Could not share contact',
+      );
+    }
+  }
+
+  Future<void> _showMessageOptions(
+    ChatMessage message, {
+    required bool isMe,
+    required List<MessageReaction> reactions,
+    required String? currentUserId,
+  }) async {
     HapticFeedback.mediumImpact();
+    final myEmoji = reactions
+        .where((r) => r.userId == currentUserId)
+        .map((r) => r.emoji)
+        .firstOrNull;
+
     final remaining = _deleteWindow - DateTime.now().difference(message.createdAt);
-    final canDelete = remaining > Duration.zero;
+    final canDelete = isMe && remaining > Duration.zero;
     final minsLeft = remaining.inMinutes;
     final timeLeftLabel = minsLeft >= 1 ? '${minsLeft}m left' : '<1m left';
 
@@ -237,40 +479,103 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       builder: (sheetContext) {
         final scheme = Theme.of(sheetContext).colorScheme;
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (canDelete)
-                ListTile(
-                  leading: Icon(
-                    Icons.delete_outline_rounded,
-                    color: scheme.error,
-                  ),
-                  title: Text(
-                    'Delete Message ($timeLeftLabel)',
-                    style: TextStyle(
-                      color: scheme.error,
-                      fontWeight: FontWeight.w600,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.4),
                     ),
                   ),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _confirmDeleteMessage(message);
-                  },
-                )
-              else
-                ListTile(
-                  enabled: false,
-                  leading: Icon(
-                    Icons.info_outline_rounded,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  title: Text(
-                    'Messages can only be deleted within 5 minutes',
-                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: _reactionEmojis.map((emoji) {
+                      final isActive = emoji == myEmoji;
+                      return GestureDetector(
+                        onTap: () async {
+                          HapticFeedback.selectionClick();
+                          Navigator.pop(sheetContext);
+                          try {
+                            await ref
+                                .read(chatRepositoryProvider)
+                                .toggleReaction(
+                                  messageId: message.id,
+                                  circleId: widget.circle.id,
+                                  emoji: emoji,
+                                );
+                          } catch (e) {
+                            if (!mounted) return;
+                            showActionErrorSnackBar(
+                              context,
+                              e,
+                              isOnline:
+                                  ref.read(isOnlineProvider).valueOrNull ??
+                                      true,
+                              fallbackPrefix: 'Could not react',
+                            );
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: isActive
+                                ? scheme.primaryContainer
+                                : Colors.transparent,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Text(
+                            emoji,
+                            style: const TextStyle(fontSize: 26),
+                          ),
+                        ),
+                      );
+                    }).toList(),
                   ),
                 ),
-            ],
+                if (isMe) ...[
+                  const SizedBox(height: 6),
+                  if (canDelete)
+                    ListTile(
+                      leading: Icon(
+                        Icons.delete_outline_rounded,
+                        color: scheme.error,
+                      ),
+                      title: Text(
+                        'Delete Message ($timeLeftLabel)',
+                        style: TextStyle(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        _confirmDeleteMessage(message);
+                      },
+                    )
+                  else
+                    ListTile(
+                      enabled: false,
+                      leading: Icon(
+                        Icons.info_outline_rounded,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        'Messages can only be deleted within 5 minutes',
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                ],
+              ],
+            ),
           ),
         );
       },
@@ -355,6 +660,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final memberMap = {for (final m in members) m.userId: m};
     final messagesAsync =
         ref.watch(circleMessagesStreamProvider(widget.circle.id));
+    final reactionsMap =
+        ref.watch(circleReactionsProvider(widget.circle.id)).valueOrNull ??
+            const <String, List<MessageReaction>>{};
     final isGroupChat = widget.peerUserId == null;
 
     return Scaffold(
@@ -374,7 +682,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       ),
       body: Column(
         children: [
-          if (_isUploadingImage) const LinearProgressIndicator(minHeight: 3),
+          if (_isUploadingAttachment) const LinearProgressIndicator(minHeight: 3),
           Expanded(
             child: Stack(
               children: [
@@ -419,12 +727,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
                         final isMe = msg.senderId == currentUserId;
                         final sender = memberMap[msg.senderId];
-                        final resolvedProfile =
-                            isMe ? (currentProfile ?? sender?.profile) : sender?.profile;
+                        final resolvedProfile = isMe
+                            ? (currentProfile ?? sender?.profile)
+                            : sender?.profile;
                         final rawName =
                             resolvedProfile?.displayName.trim() ?? '';
                         final senderName =
                             rawName.isNotEmpty ? rawName : 'Family Member';
+                        final msgReactions =
+                            reactionsMap[msg.id] ?? const <MessageReaction>[];
 
                         return _AnimatedMessageEntry(
                           key: ValueKey(msg.id),
@@ -436,9 +747,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                 ),
                               SizedBox(height: isGroupedWithPrevious ? 2 : 8),
                               GestureDetector(
-                                onLongPress: isMe
-                                    ? () => _showMessageOptions(msg)
-                                    : null,
+                                onLongPress: () => _showMessageOptions(
+                                  msg,
+                                  isMe: isMe,
+                                  reactions: msgReactions,
+                                  currentUserId: currentUserId,
+                                ),
                                 child: _MessageBubble(
                                   message: msg,
                                   isMe: isMe,
@@ -446,6 +760,13 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                   senderName: senderName,
                                   senderSeed: msg.senderId,
                                   senderAvatarUrl: resolvedProfile?.avatarUrl,
+                                  reactions: msgReactions,
+                                  currentUserId: currentUserId,
+                                  onTapReactions: () => showWhoReactedSheet(
+                                    context,
+                                    reactions: msgReactions,
+                                    memberMap: memberMap,
+                                  ),
                                 ),
                               ),
                             ],
@@ -496,11 +817,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 child: Row(
                   children: [
                     IconButton(
-                      tooltip: 'Send photo',
-                      onPressed:
-                          _isUploadingImage ? null : _showImageSourceSheet,
+                      tooltip: 'Attach',
+                      onPressed: _isUploadingAttachment
+                          ? null
+                          : _showAttachmentGridSheet,
                       icon: Icon(
-                        Icons.add_photo_alternate_outlined,
+                        Icons.add_circle_outline_rounded,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
@@ -533,10 +855,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                         duration: const Duration(milliseconds: 180),
                         child: IconButton.filled(
                           key: ValueKey(_hasText),
-                          onPressed:
-                              (_isSending || _isUploadingImage || !_hasText)
-                                  ? null
-                                  : _send,
+                          onPressed: (_isSending ||
+                                  _isUploadingAttachment ||
+                                  !_hasText)
+                              ? null
+                              : _send,
                           style: IconButton.styleFrom(
                             shape: const CircleBorder(),
                           ),
@@ -547,6 +870,50 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   ],
                 ),
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AttachmentOption extends StatelessWidget {
+  const _AttachmentOption({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 54,
+            height: 54,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Icon(icon, color: color, size: 26),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w600,
             ),
           ),
         ],
@@ -622,6 +989,9 @@ class _MessageBubble extends StatelessWidget {
     required this.showGroupIdentity,
     required this.senderName,
     required this.senderSeed,
+    required this.reactions,
+    required this.currentUserId,
+    required this.onTapReactions,
     this.senderAvatarUrl,
   });
 
@@ -631,107 +1001,149 @@ class _MessageBubble extends StatelessWidget {
   final String senderName;
   final String senderSeed;
   final String? senderAvatarUrl;
+  final List<MessageReaction> reactions;
+  final String? currentUserId;
+  final VoidCallback onTapReactions;
+
+  Widget? _buildAttachmentWidget() {
+    switch (message.attachmentType) {
+      case 'video':
+        return VideoBubbleCard(message: message);
+      case 'audio':
+        return AudioBubblePlayer(message: message);
+      case 'file':
+        return FileBubbleCard(message: message);
+      case 'location':
+        return LocationBubbleCard(message: message);
+      case 'contact':
+        return ContactBubbleCard(message: message);
+      case 'image':
+        if (message.imageUrl != null && message.imageUrl!.trim().isNotEmpty) {
+          return _ChatImageThumbnail(
+            messageId: message.id,
+            storagePath: message.imageUrl!,
+          );
+        }
+        return null;
+      default:
+        if (message.imageUrl != null && message.imageUrl!.trim().isNotEmpty) {
+          return _ChatImageThumbnail(
+            messageId: message.id,
+            storagePath: message.imageUrl!,
+          );
+        }
+        return null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final textColor =
-        isMe ? scheme.onPrimaryContainer : scheme.onSurface;
+    final textColor = isMe ? scheme.onPrimaryContainer : scheme.onSurface;
     final timeString = DateFormat.jm().format(message.createdAt);
-    final hasImage =
-        message.imageUrl != null && message.imageUrl!.trim().isNotEmpty;
     final senderAccent = UserAvatar.accentColorFor(
       senderSeed,
       theme.brightness,
     );
+    final attachmentWidget = _buildAttachmentWidget();
 
-    final bubble = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      constraints: BoxConstraints(
-        maxWidth: MediaQuery.sizeOf(context).width *
-            (showGroupIdentity ? 0.68 : 0.76),
-      ),
-      decoration: BoxDecoration(
-        color: isMe ? null : scheme.surfaceContainerHigh,
-        gradient: isMe
-            ? LinearGradient(
-                colors: [
-                  scheme.primaryContainer,
-                  scheme.secondaryContainer,
-                ],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              )
-            : null,
-        border: isMe
-            ? null
-            : Border.all(
-                color: scheme.outlineVariant.withValues(alpha: 0.35),
-              ),
-        borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(20),
-          topRight: const Radius.circular(20),
-          bottomLeft: Radius.circular(isMe ? 20 : 6),
-          bottomRight: Radius.circular(isMe ? 6 : 20),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (showGroupIdentity)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(
-                senderName,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: senderAccent,
-                ),
-              ),
+    final bubbleBody = Column(
+      crossAxisAlignment:
+          isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width *
+                (showGroupIdentity ? 0.68 : 0.76),
+          ),
+          decoration: BoxDecoration(
+            color: isMe ? null : scheme.surfaceContainerHigh,
+            gradient: isMe
+                ? LinearGradient(
+                    colors: [
+                      scheme.primaryContainer,
+                      scheme.secondaryContainer,
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  )
+                : null,
+            border: isMe
+                ? null
+                : Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.35),
+                  ),
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(20),
+              topRight: const Radius.circular(20),
+              bottomLeft: Radius.circular(isMe ? 20 : 6),
+              bottomRight: Radius.circular(isMe ? 6 : 20),
             ),
-          if (hasImage) ...[
-            _ChatImageThumbnail(
-              messageId: message.id,
-              storagePath: message.imageUrl!,
-            ),
-            if (message.content.isNotEmpty) const SizedBox(height: 8),
-          ],
-          if (message.content.isNotEmpty)
-            Text(
-              message.content,
-              style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
-            ),
-          const SizedBox(height: 4),
-          Row(
-            mainAxisSize: MainAxisSize.min,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                timeString,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: textColor.withValues(alpha: 0.68),
+              if (showGroupIdentity)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    senderName,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: senderAccent,
+                    ),
+                  ),
                 ),
-              ),
-              if (isMe) ...[
-                const SizedBox(width: 4),
-                Icon(
-                  message.isRead ? Icons.done_all_rounded : Icons.done_rounded,
-                  size: 14,
-                  color: message.isRead
-                      ? scheme.primary
-                      : textColor.withValues(alpha: 0.68),
-                ),
+              if (attachmentWidget != null) ...[
+                attachmentWidget,
+                if (message.content.isNotEmpty) const SizedBox(height: 8),
               ],
+              if (message.content.isNotEmpty)
+                Text(
+                  message.content,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
+                ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    timeString,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: textColor.withValues(alpha: 0.68),
+                    ),
+                  ),
+                  if (isMe) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      message.isRead
+                          ? Icons.done_all_rounded
+                          : Icons.done_rounded,
+                      size: 14,
+                      color: message.isRead
+                          ? scheme.primary
+                          : textColor.withValues(alpha: 0.68),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
-        ],
-      ),
+        ),
+        ReactionPillsRow(
+          reactions: reactions,
+          currentUserId: currentUserId,
+          onTap: onTapReactions,
+        ),
+      ],
     );
 
     if (!showGroupIdentity) {
       return Align(
         alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-        child: bubble,
+        child: bubbleBody,
       );
     }
 
@@ -754,8 +1166,8 @@ class _MessageBubble extends StatelessWidget {
           isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: isMe
-          ? [Flexible(child: bubble), avatar]
-          : [avatar, Flexible(child: bubble)],
+          ? [Flexible(child: bubbleBody), avatar]
+          : [avatar, Flexible(child: bubbleBody)],
     );
   }
 }

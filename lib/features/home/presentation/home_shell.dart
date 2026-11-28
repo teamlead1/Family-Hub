@@ -290,6 +290,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               avatarUrl: profile?.avatarUrl,
               seed: profile?.id,
               radius: 15,
+              enableViewer: false,
             ),
           ),
           IconButton(

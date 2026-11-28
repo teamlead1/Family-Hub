@@ -273,10 +273,25 @@ String? _messagePreview(ChatMessage? message) {
   if (message == null) return null;
   final text = message.content.trim();
   if (text.isNotEmpty) return text;
-  if (message.imageUrl != null && message.imageUrl!.isNotEmpty) {
-    return '📷 Photo';
+  switch (message.attachmentType) {
+    case 'video':
+      return '🎥 Video';
+    case 'audio':
+      return '🎵 Audio';
+    case 'file':
+      return '📄 File';
+    case 'location':
+      return '📍 Location';
+    case 'contact':
+      return '👤 Contact';
+    case 'image':
+      return '📷 Photo';
+    default:
+      if (message.imageUrl != null && message.imageUrl!.isNotEmpty) {
+        return '📷 Photo';
+      }
+      return null;
   }
-  return null;
 }
 
 class _ChatListTile extends StatelessWidget {

@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../domain/chat_message.dart';
+import '../domain/message_reaction.dart';
 
 class _CachedSignedUrl {
   const _CachedSignedUrl({required this.url, required this.expiresAt});
@@ -13,15 +15,18 @@ class _CachedSignedUrl {
   bool get isValid => DateTime.now().isBefore(expiresAt);
 }
 
-/// Handles real-time messaging, image uploads, signed URLs, and read receipts.
+/// Handles real-time messaging, reactions, rich media uploads, signed URLs,
+/// read receipts, and 5-minute message deletion.
 class ChatRepository {
   ChatRepository(this._client);
 
   static const String _bucketName = 'chat-media';
   static const int _signedUrlTtlSeconds = 3600;
+  static const int maxAttachmentBytes = 26214400; // 25 MB
 
   final SupabaseClient _client;
   final Map<String, _CachedSignedUrl> _signedUrlCache = {};
+  final _random = Random.secure();
 
   Stream<List<ChatMessage>> watchCircleMessages(String circleId) {
     return _client
@@ -32,11 +37,58 @@ class ChatRepository {
         .map((rows) => rows.map(ChatMessage.fromMap).toList());
   }
 
+  Stream<List<MessageReaction>> watchCircleReactions(String circleId) {
+    return _client
+        .from('message_reactions')
+        .stream(primaryKey: ['id'])
+        .eq('circle_id', circleId)
+        .order('created_at', ascending: true)
+        .map((rows) => rows.map(MessageReaction.fromMap).toList());
+  }
+
+  Future<void> toggleReaction({
+    required String messageId,
+    required String circleId,
+    required String emoji,
+  }) async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) {
+      throw StateError('You must be signed in to react.');
+    }
+
+    final existing = await _client
+        .from('message_reactions')
+        .select('id, emoji')
+        .eq('message_id', messageId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+    if (existing != null && existing['emoji'] == emoji) {
+      await _client
+          .from('message_reactions')
+          .delete()
+          .eq('id', existing['id'] as String);
+      return;
+    }
+
+    await _client.from('message_reactions').upsert(
+      {
+        'message_id': messageId,
+        'circle_id': circleId,
+        'user_id': userId,
+        'emoji': emoji,
+      },
+      onConflict: 'message_id,user_id',
+    );
+  }
+
   Future<void> sendMessage({
     required String circleId,
     required String content,
     String? receiverId,
     String? imageUrl,
+    String attachmentType = 'text',
+    Map<String, dynamic>? attachmentMeta,
   }) async {
     final senderId = _client.auth.currentUser?.id;
     if (senderId == null) {
@@ -44,7 +96,11 @@ class ChatRepository {
     }
 
     final trimmed = content.trim();
-    if (trimmed.isEmpty && (imageUrl == null || imageUrl.isEmpty)) return;
+    if (trimmed.isEmpty &&
+        (imageUrl == null || imageUrl.isEmpty) &&
+        attachmentType == 'text') {
+      return;
+    }
 
     await _client.from('messages').insert({
       'circle_id': circleId,
@@ -52,29 +108,41 @@ class ChatRepository {
       'receiver_id': receiverId,
       'content': trimmed,
       'image_url': imageUrl,
+      'attachment_type': attachmentType,
+      'attachment_meta': attachmentMeta,
       'is_read': false,
     });
   }
 
-  Future<void> uploadAndSendImage({
+  Future<void> sendMediaMessage({
     required String circleId,
     required File file,
+    required String attachmentType,
+    required String fileName,
+    String? mimeType,
     String? receiverId,
     String caption = '',
   }) async {
     final senderId = _client.auth.currentUser?.id;
     if (senderId == null) {
-      throw StateError('You must be signed in to send images.');
+      throw StateError('You must be signed in to send attachments.');
     }
 
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final storagePath = '$circleId/$senderId/$timestamp.jpg';
+    final fileSize = await file.length();
+    if (fileSize > maxAttachmentBytes) {
+      throw ArgumentError('File exceeds the 25 MB limit.');
+    }
+
+    final ext = _extractExtension(fileName, attachmentType);
+    final uniqueId =
+        '${DateTime.now().microsecondsSinceEpoch}_${_random.nextInt(999999)}';
+    final storagePath = '$circleId/$senderId/$uniqueId.$ext';
 
     await _client.storage.from(_bucketName).upload(
           storagePath,
           file,
-          fileOptions: const FileOptions(
-            contentType: 'image/jpeg',
+          fileOptions: FileOptions(
+            contentType: mimeType ?? _defaultMimeType(attachmentType, ext),
             upsert: false,
           ),
         );
@@ -84,6 +152,65 @@ class ChatRepository {
       content: caption,
       receiverId: receiverId,
       imageUrl: storagePath,
+      attachmentType: attachmentType,
+      attachmentMeta: {
+        'file_name': fileName,
+        'file_size': fileSize,
+        'mime_type': ?mimeType,
+      },
+    );
+  }
+
+  Future<void> uploadAndSendImage({
+    required String circleId,
+    required File file,
+    String? receiverId,
+    String caption = '',
+  }) {
+    return sendMediaMessage(
+      circleId: circleId,
+      file: file,
+      attachmentType: 'image',
+      fileName: 'photo.jpg',
+      mimeType: 'image/jpeg',
+      receiverId: receiverId,
+      caption: caption,
+    );
+  }
+
+  Future<void> sendLocationMessage({
+    required String circleId,
+    required double lat,
+    required double lng,
+    String? receiverId,
+  }) {
+    return sendMessage(
+      circleId: circleId,
+      content: '',
+      receiverId: receiverId,
+      attachmentType: 'location',
+      attachmentMeta: {
+        'lat': lat,
+        'lng': lng,
+      },
+    );
+  }
+
+  Future<void> sendContactMessage({
+    required String circleId,
+    required String name,
+    required String phone,
+    String? receiverId,
+  }) {
+    return sendMessage(
+      circleId: circleId,
+      content: '',
+      receiverId: receiverId,
+      attachmentType: 'contact',
+      attachmentMeta: {
+        'contact_name': name.trim(),
+        'contact_phone': phone.trim(),
+      },
     );
   }
 
@@ -118,7 +245,7 @@ class ChatRepository {
   }
 
   /// Deletes a message within the 5-minute RLS window and removes any
-  /// associated image from the `chat-media` bucket.
+  /// associated media/file from the `chat-media` bucket.
   Future<void> deleteMessage(ChatMessage message) async {
     await _client.from('messages').delete().eq('id', message.id);
 
@@ -131,6 +258,36 @@ class ChatRepository {
       } catch (_) {
         // Storage cleanup is best-effort after the message row is deleted.
       }
+    }
+  }
+
+  String _extractExtension(String fileName, String attachmentType) {
+    final dot = fileName.lastIndexOf('.');
+    if (dot != -1 && dot < fileName.length - 1) {
+      return fileName.substring(dot + 1).toLowerCase();
+    }
+    switch (attachmentType) {
+      case 'image':
+        return 'jpg';
+      case 'video':
+        return 'mp4';
+      case 'audio':
+        return 'mp3';
+      default:
+        return 'bin';
+    }
+  }
+
+  String _defaultMimeType(String attachmentType, String ext) {
+    switch (attachmentType) {
+      case 'image':
+        return ext == 'png' ? 'image/png' : 'image/jpeg';
+      case 'video':
+        return 'video/mp4';
+      case 'audio':
+        return 'audio/mpeg';
+      default:
+        return ext == 'pdf' ? 'application/pdf' : 'application/octet-stream';
     }
   }
 }

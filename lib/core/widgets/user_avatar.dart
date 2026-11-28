@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import 'avatar_viewer.dart';
 import 'funny_avatars.dart';
 
 /// Displays a user's uploaded profile photo (`http/https`), a chosen funny
@@ -12,12 +13,16 @@ class UserAvatar extends StatelessWidget {
     this.avatarUrl,
     this.seed,
     this.radius = 20,
+    this.enableViewer = true,
+    this.onTap,
   });
 
   final String displayName;
   final String? avatarUrl;
   final String? seed;
   final double radius;
+  final bool enableViewer;
+  final VoidCallback? onTap;
 
   static const List<Color> _lightPalette = [
     Color(0xFF0F766E), // Teal
@@ -61,31 +66,48 @@ class UserAvatar extends StatelessWidget {
         (seed != null && seed!.trim().isNotEmpty) ? seed! : displayName;
 
     final preset = FunnyAvatars.fromStorageValue(url);
-    if (preset != null) {
-      return _buildFunnyBadge(preset, theme.brightness);
-    }
-
     final fallbackPreset = FunnyAvatars.forUser(seedKey);
     final isNetworkUrl =
         url.startsWith('http://') || url.startsWith('https://');
 
-    if (!isNetworkUrl) {
-      return _buildFunnyBadge(fallbackPreset, theme.brightness);
+    Widget avatar;
+    if (preset != null) {
+      avatar = _buildFunnyBadge(preset, theme.brightness);
+    } else if (!isNetworkUrl) {
+      avatar = _buildFunnyBadge(fallbackPreset, theme.brightness);
+    } else {
+      avatar = CircleAvatar(
+        radius: radius,
+        backgroundColor: fallbackPreset.backgroundFor(theme.brightness),
+        child: ClipOval(
+          child: CachedNetworkImage(
+            imageUrl: url,
+            width: radius * 2,
+            height: radius * 2,
+            fit: BoxFit.cover,
+            placeholder: (_, _) => _buildEmojiText(fallbackPreset),
+            errorWidget: (_, _, _) => _buildEmojiText(fallbackPreset),
+          ),
+        ),
+      );
     }
 
-    return CircleAvatar(
-      radius: radius,
-      backgroundColor: fallbackPreset.backgroundFor(theme.brightness),
-      child: ClipOval(
-        child: CachedNetworkImage(
-          imageUrl: url,
-          width: radius * 2,
-          height: radius * 2,
-          fit: BoxFit.cover,
-          placeholder: (_, _) => _buildEmojiText(fallbackPreset),
-          errorWidget: (_, _, _) => _buildEmojiText(fallbackPreset),
-        ),
+    if (onTap != null) {
+      return GestureDetector(onTap: onTap, child: avatar);
+    }
+
+    if (!enableViewer) {
+      return avatar;
+    }
+
+    return GestureDetector(
+      onTap: () => showAvatarViewer(
+        context,
+        displayName: displayName,
+        avatarUrl: avatarUrl,
+        seed: seed,
       ),
+      child: avatar,
     );
   }
 

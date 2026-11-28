@@ -168,6 +168,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                                   avatarUrl: effectiveAvatarUrl,
                                   seed: profile?.id,
                                   radius: 50,
+                                  enableViewer: false,
                                 ),
                               FilledButton.tonal(
                                 onPressed:
