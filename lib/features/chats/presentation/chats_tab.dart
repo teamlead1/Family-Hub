@@ -9,6 +9,7 @@ import '../../../core/widgets/shimmer_box.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
+import '../../circle/presentation/add_from_contacts_screen.dart';
 import '../../circle/presentation/circle_providers.dart';
 import '../domain/chat_message.dart';
 import 'chat_providers.dart';
@@ -90,12 +91,32 @@ class ChatsTab extends ConsumerWidget {
               const SizedBox(height: 20),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text(
-                  'Direct Messages (${otherMembers.length})',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Direct Messages (${otherMembers.length})',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => Navigator.of(context).push(
+                        AppPageRoute<void>(
+                          builder: (_) => AddFromContactsScreen(circle: circle),
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.person_add_alt_1_rounded,
+                        size: 18,
+                      ),
+                      label: const Text('Add Contacts'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 8),

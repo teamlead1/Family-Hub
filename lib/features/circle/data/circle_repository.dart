@@ -132,4 +132,56 @@ class CircleRepository {
     }
     await removeMember(circleId: circleId, userId: userId);
   }
+
+  Future<List<RegisteredPhoneUser>> findRegisteredPhones(
+    List<String> normalizedPhones,
+  ) async {
+    if (normalizedPhones.isEmpty) return const [];
+    final rows = await _client.rpc(
+      'find_registered_phones',
+      params: {'p_phones': normalizedPhones},
+    );
+
+    return (rows as List)
+        .cast<Map<String, dynamic>>()
+        .map(RegisteredPhoneUser.fromMap)
+        .toList();
+  }
+
+  Future<void> addMemberByPhone({
+    required String circleId,
+    required String normalizedPhone,
+  }) async {
+    await _client.rpc(
+      'add_circle_member_by_phone',
+      params: {
+        'p_circle_id': circleId,
+        'p_phone': normalizedPhone,
+      },
+    );
+  }
+}
+
+/// Registered Family Hub user matched from a phone contact.
+class RegisteredPhoneUser {
+  const RegisteredPhoneUser({
+    required this.id,
+    required this.displayName,
+    required this.phone,
+    this.avatarUrl,
+  });
+
+  final String id;
+  final String displayName;
+  final String phone;
+  final String? avatarUrl;
+
+  factory RegisteredPhoneUser.fromMap(Map<String, dynamic> map) {
+    return RegisteredPhoneUser(
+      id: map['id'] as String,
+      displayName: (map['display_name'] as String?) ?? '',
+      phone: (map['phone'] as String?) ?? '',
+      avatarUrl: map['avatar_url'] as String?,
+    );
+  }
 }

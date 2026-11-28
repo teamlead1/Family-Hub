@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/navigation/app_page_route.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../domain/circle.dart';
+import 'add_from_contacts_screen.dart';
 import 'circle_providers.dart';
 
 /// Displays active circle info, invite code, member list, and admin/leave actions.
@@ -126,6 +128,15 @@ class _CircleMembersScreenState extends ConsumerState<CircleMembersScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Circle Info & Members')),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => Navigator.of(context).push(
+          AppPageRoute<void>(
+            builder: (_) => AddFromContactsScreen(circle: widget.circle),
+          ),
+        ),
+        icon: const Icon(Icons.person_add_alt_1_rounded),
+        label: const Text('Add from Contacts'),
+      ),
       body: membersAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, _) => Center(
@@ -137,7 +148,7 @@ class _CircleMembersScreenState extends ConsumerState<CircleMembersScreen> {
           );
 
           return ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 92),
             children: [
               Card(
                 child: Padding(
