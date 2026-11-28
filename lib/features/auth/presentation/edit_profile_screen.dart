@@ -7,12 +7,13 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/theme/theme_providers.dart';
+import '../../../core/widgets/funny_avatars.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../circle/presentation/circle_providers.dart';
 import '../domain/profile.dart';
 import 'auth_providers.dart';
 
-/// Allows the signed-in user to update their profile, avatar, and app theme.
+/// Allows the signed-in user to update their profile, avatar/preset, and theme.
 class EditProfileScreen extends ConsumerStatefulWidget {
   const EditProfileScreen({super.key, this.initialProfile});
 
@@ -28,6 +29,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   late final TextEditingController _nameController;
 
   File? _pickedAvatar;
+  String? _selectedPresetValue;
   bool _isSaving = false;
 
   @override
@@ -36,6 +38,11 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     _nameController = TextEditingController(
       text: widget.initialProfile?.displayName ?? '',
     );
+    final initialAvatar = widget.initialProfile?.avatarUrl;
+    if (initialAvatar != null &&
+        initialAvatar.startsWith(FunnyAvatars.prefix)) {
+      _selectedPresetValue = initialAvatar;
+    }
   }
 
   @override
@@ -52,7 +59,10 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
       imageQuality: 80,
     );
     if (picked == null || !mounted) return;
-    setState(() => _pickedAvatar = File(picked.path));
+    setState(() {
+      _pickedAvatar = File(picked.path);
+      _selectedPresetValue = null;
+    });
   }
 
   Future<void> _showAvatarSourceSheet() async {
@@ -91,6 +101,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
       await ref.read(authRepositoryProvider).updateProfile(
             displayName: _nameController.text,
             avatarFile: _pickedAvatar,
+            avatarPresetUrl: _pickedAvatar == null ? _selectedPresetValue : null,
           );
       ref.invalidate(currentProfileProvider);
       final activeCircle = ref.read(activeCircleProvider);
@@ -119,9 +130,11 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final profile =
         ref.watch(currentProfileProvider).valueOrNull ?? widget.initialProfile;
     final displayName = profile?.displayName ?? '';
+    final effectiveAvatarUrl = _selectedPresetValue ?? profile?.avatarUrl;
     final themeMode = ref.watch(themeModeProvider);
 
     return Scaffold(
@@ -152,7 +165,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                               else
                                 UserAvatar(
                                   displayName: displayName,
-                                  avatarUrl: profile?.avatarUrl,
+                                  avatarUrl: effectiveAvatarUrl,
                                   seed: profile?.id,
                                   radius: 50,
                                 ),
@@ -172,7 +185,82 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 18),
+                        Text(
+                          'Pick a Funny Avatar',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 76,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: FunnyAvatars.all.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 10),
+                            itemBuilder: (context, index) {
+                              final preset = FunnyAvatars.all[index];
+                              final isSelected = _pickedAvatar == null &&
+                                  effectiveAvatarUrl == preset.storageValue;
+                              return GestureDetector(
+                                onTap: _isSaving
+                                    ? null
+                                    : () {
+                                        HapticFeedback.selectionClick();
+                                        setState(() {
+                                          _pickedAvatar = null;
+                                          _selectedPresetValue =
+                                              preset.storageValue;
+                                        });
+                                      },
+                                child: Column(
+                                  children: [
+                                    AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 160),
+                                      padding: const EdgeInsets.all(2),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: isSelected
+                                              ? scheme.primary
+                                              : Colors.transparent,
+                                          width: 2.5,
+                                        ),
+                                      ),
+                                      child: CircleAvatar(
+                                        radius: 23,
+                                        backgroundColor: preset
+                                            .backgroundFor(theme.brightness),
+                                        child: Text(
+                                          preset.emoji,
+                                          style: const TextStyle(fontSize: 22),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      preset.label,
+                                      style:
+                                          theme.textTheme.labelSmall?.copyWith(
+                                        color: isSelected
+                                            ? scheme.primary
+                                            : scheme.onSurfaceVariant,
+                                        fontWeight: isSelected
+                                            ? FontWeight.w700
+                                            : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 18),
                         TextFormField(
                           controller: _nameController,
                           textCapitalization: TextCapitalization.words,
@@ -221,7 +309,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         Text(
                           'Choose how Family Hub looks on this device.',
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                            color: scheme.onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(height: 14),

@@ -348,6 +348,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final currentUserId = ref.watch(currentUserProvider)?.id;
+    final currentProfile = ref.watch(currentProfileProvider).valueOrNull;
     final members =
         ref.watch(circleMembersProvider(widget.circle.id)).valueOrNull ??
             const [];
@@ -418,10 +419,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
                         final isMe = msg.senderId == currentUserId;
                         final sender = memberMap[msg.senderId];
+                        final resolvedProfile =
+                            isMe ? (currentProfile ?? sender?.profile) : sender?.profile;
+                        final rawName =
+                            resolvedProfile?.displayName.trim() ?? '';
                         final senderName =
-                            (sender?.profile.displayName.isNotEmpty ?? false)
-                                ? sender!.profile.displayName
-                                : 'Member';
+                            rawName.isNotEmpty ? rawName : 'Family Member';
 
                         return _AnimatedMessageEntry(
                           key: ValueKey(msg.id),
@@ -442,7 +445,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                   showGroupIdentity: isGroupChat,
                                   senderName: senderName,
                                   senderSeed: msg.senderId,
-                                  senderAvatarUrl: sender?.profile.avatarUrl,
+                                  senderAvatarUrl: resolvedProfile?.avatarUrl,
                                 ),
                               ),
                             ],
@@ -680,7 +683,7 @@ class _MessageBubble extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: Text(
-                isMe ? '$senderName (You)' : senderName,
+                senderName,
                 style: theme.textTheme.labelSmall?.copyWith(
                   fontWeight: FontWeight.w700,
                   color: senderAccent,

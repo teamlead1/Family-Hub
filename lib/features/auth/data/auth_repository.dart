@@ -117,6 +117,7 @@ class AuthRepository {
   Future<Profile> updateProfile({
     required String displayName,
     File? avatarFile,
+    String? avatarPresetUrl,
   }) async {
     final userId = _client.auth.currentUser?.id;
     if (userId == null) {
@@ -128,7 +129,7 @@ class AuthRepository {
       throw ArgumentError('Display name cannot be empty.');
     }
 
-    String? avatarUrl;
+    String? avatarUrl = avatarPresetUrl;
     if (avatarFile != null) {
       final path = '$userId/avatar.jpg';
       await _client.storage.from('avatars').upload(

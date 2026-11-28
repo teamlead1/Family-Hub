@@ -1,8 +1,10 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
-/// Displays a user's profile photo when [avatarUrl] is present,
-/// falling back to a deterministic, color-coded Material 3 initials badge.
+import 'funny_avatars.dart';
+
+/// Displays a user's uploaded profile photo (`http/https`), a chosen funny
+/// avatar (`preset:<id>`), or a deterministic funny avatar fallback.
 class UserAvatar extends StatelessWidget {
   const UserAvatar({
     super.key,
@@ -39,7 +41,7 @@ class UserAvatar extends StatelessWidget {
     Color(0xFFD8B4FE), // Purple
   ];
 
-  /// Returns a deterministic, harmonious accent color for a member.
+  /// Returns a deterministic, harmonious accent color for a member's name.
   static Color accentColorFor(String key, Brightness brightness) {
     final normalized = key.trim();
     var hash = 0;
@@ -51,69 +53,55 @@ class UserAvatar extends StatelessWidget {
     return palette[hash % palette.length];
   }
 
-  String get _initial {
-    final trimmed = displayName.trim();
-    if (trimmed.isEmpty) return '?';
-    return trimmed.characters.first.toUpperCase();
-  }
-
   @override
   Widget build(BuildContext context) {
     final url = avatarUrl?.trim() ?? '';
     final theme = Theme.of(context);
-    final accent = accentColorFor(
-      (seed != null && seed!.trim().isNotEmpty) ? seed! : displayName,
-      theme.brightness,
-    );
-    final bgColor = accent.withValues(
-      alpha: theme.brightness == Brightness.dark ? 0.22 : 0.16,
-    );
+    final seedKey =
+        (seed != null && seed!.trim().isNotEmpty) ? seed! : displayName;
 
-    if (url.isEmpty) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundColor: bgColor,
-        foregroundColor: accent,
-        child: Text(
-          _initial,
-          style: TextStyle(
-            fontWeight: FontWeight.w700,
-            fontSize: radius * 0.85,
-          ),
-        ),
-      );
+    final preset = FunnyAvatars.fromStorageValue(url);
+    if (preset != null) {
+      return _buildFunnyBadge(preset, theme.brightness);
+    }
+
+    final fallbackPreset = FunnyAvatars.forUser(seedKey);
+    final isNetworkUrl =
+        url.startsWith('http://') || url.startsWith('https://');
+
+    if (!isNetworkUrl) {
+      return _buildFunnyBadge(fallbackPreset, theme.brightness);
     }
 
     return CircleAvatar(
       radius: radius,
-      backgroundColor: bgColor,
+      backgroundColor: fallbackPreset.backgroundFor(theme.brightness),
       child: ClipOval(
         child: CachedNetworkImage(
           imageUrl: url,
           width: radius * 2,
           height: radius * 2,
           fit: BoxFit.cover,
-          placeholder: (_, _) => Center(
-            child: Text(
-              _initial,
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: radius * 0.85,
-                color: accent,
-              ),
-            ),
-          ),
-          errorWidget: (_, _, _) => Center(
-            child: Text(
-              _initial,
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: radius * 0.85,
-                color: accent,
-              ),
-            ),
-          ),
+          placeholder: (_, _) => _buildEmojiText(fallbackPreset),
+          errorWidget: (_, _, _) => _buildEmojiText(fallbackPreset),
         ),
+      ),
+    );
+  }
+
+  Widget _buildFunnyBadge(FunnyAvatarPreset preset, Brightness brightness) {
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: preset.backgroundFor(brightness),
+      child: _buildEmojiText(preset),
+    );
+  }
+
+  Widget _buildEmojiText(FunnyAvatarPreset preset) {
+    return Center(
+      child: Text(
+        preset.emoji,
+        style: TextStyle(fontSize: radius * 1.08, height: 1.0),
       ),
     );
   }
