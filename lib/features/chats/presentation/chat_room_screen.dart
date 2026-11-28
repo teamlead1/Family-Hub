@@ -303,11 +303,10 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   }
 
   Future<void> _pickAudioOrFile({required bool isAudio}) async {
-    final result = await FilePicker.platform.pickFiles(
+    final files = await FilePicker.pickFiles(
       type: isAudio ? FileType.audio : FileType.any,
-      withData: false,
     );
-    final picked = result?.files.singleOrNull;
+    final picked = files.firstOrNull;
     if (picked == null || picked.path == null || !mounted) return;
 
     await _uploadMedia(
