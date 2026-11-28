@@ -1,0 +1,441 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import '../data/call_repository.dart';
+import '../domain/call_session.dart';
+
+enum CallPhase {
+  initializing,
+  ringing,
+  connecting,
+  connected,
+  ended,
+  declined,
+  missed,
+  error,
+}
+
+/// Manages `RTCPeerConnection`, local/remote `RTCVideoRenderer`s, and
+/// Supabase Realtime signaling for a 1-on-1 audio or video call.
+class CallController extends ChangeNotifier {
+  CallController({
+    required this.repository,
+    required this.currentUserId,
+    required this.callType,
+  }) : _isSpeakerOn = callType == 'video';
+
+  final CallRepository repository;
+  final String currentUserId;
+  final String callType;
+
+  final RTCVideoRenderer localRenderer = RTCVideoRenderer();
+  final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
+
+  static const Map<String, dynamic> _rtcConfig = {
+    'iceServers': [
+      {'urls': 'stun:stun.l.google.com:19302'},
+      {'urls': 'stun:stun1.l.google.com:19302'},
+    ],
+    'sdpSemantics': 'unified-plan',
+  };
+
+  RTCPeerConnection? _peerConnection;
+  MediaStream? _localStream;
+  String? _callId;
+
+  StreamSubscription<CallSession?>? _callSub;
+  StreamSubscription<List<CallIceCandidate>>? _iceSub;
+  Timer? _durationTimer;
+  Timer? _ringTimeoutTimer;
+
+  final List<Map<String, dynamic>> _pendingLocalCandidates = [];
+  final List<RTCIceCandidate> _pendingRemoteCandidates = [];
+  final Set<String> _processedCandidateIds = {};
+
+  bool _remoteDescriptionSet = false;
+  bool _renderersInitialized = false;
+  bool _disposed = false;
+  bool _isEnding = false;
+
+  CallPhase _phase = CallPhase.initializing;
+  bool _isMuted = false;
+  bool _isCameraOff = false;
+  bool _isSpeakerOn;
+  bool _hasRemoteVideo = false;
+  int _durationSeconds = 0;
+  String? _errorMessage;
+
+  CallPhase get phase => _phase;
+  bool get isVideo => callType == 'video';
+  bool get isMuted => _isMuted;
+  bool get isCameraOff => _isCameraOff;
+  bool get isSpeakerOn => _isSpeakerOn;
+  bool get hasRemoteVideo => _hasRemoteVideo;
+  int get durationSeconds => _durationSeconds;
+  String? get errorMessage => _errorMessage;
+
+  String get formattedDuration {
+    final mins = (_durationSeconds ~/ 60).toString().padLeft(2, '0');
+    final secs = (_durationSeconds % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
+  Future<bool> _ensurePermissions() async {
+    final micStatus = await Permission.microphone.request();
+    if (!micStatus.isGranted) {
+      _setError('Microphone permission is required for calls.');
+      return false;
+    }
+
+    if (isVideo) {
+      final camStatus = await Permission.camera.request();
+      if (!camStatus.isGranted) {
+        _setError('Camera permission is required for video calls.');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _initMediaAndPeerConnection() async {
+    if (!_renderersInitialized) {
+      await localRenderer.initialize();
+      await remoteRenderer.initialize();
+      _renderersInitialized = true;
+    }
+
+    final mediaConstraints = <String, dynamic>{
+      'audio': true,
+      'video': isVideo
+          ? <String, dynamic>{
+              'facingMode': 'user',
+              'width': {'ideal': 1280},
+              'height': {'ideal': 720},
+              'frameRate': {'ideal': 30},
+            }
+          : false,
+    };
+
+    _localStream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+    localRenderer.srcObject = _localStream;
+
+    await Helper.setSpeakerphoneOn(_isSpeakerOn);
+
+    _peerConnection = await createPeerConnection(_rtcConfig);
+
+    for (final track in _localStream!.getTracks()) {
+      await _peerConnection!.addTrack(track, _localStream!);
+    }
+
+    _peerConnection!.onTrack = (RTCTrackEvent event) {
+      if (_disposed) return;
+      if (event.streams.isNotEmpty) {
+        remoteRenderer.srcObject = event.streams.first;
+      } else {
+        remoteRenderer.srcObject ??= event.streams.firstOrNull;
+      }
+      if (event.track.kind == 'video') {
+        _hasRemoteVideo = true;
+      }
+      _notify();
+    };
+
+    _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
+      if (_disposed || candidate.candidate == null) return;
+      final map = candidate.toMap();
+      final id = _callId;
+      if (id == null) {
+        _pendingLocalCandidates.add(map);
+      } else {
+        repository.addIceCandidate(callId: id, candidate: map);
+      }
+    };
+
+    _peerConnection!.onConnectionState = (RTCPeerConnectionState state) {
+      if (_disposed) return;
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected &&
+          _phase != CallPhase.connected) {
+        _onCallConnected();
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        _setError('Connection failed. Please check your network.');
+      }
+    };
+  }
+
+  /// Caller flow: captures media, creates SDP offer, inserts `call_sessions`,
+  /// and listens for remote answer and ICE candidates.
+  Future<void> startOutgoingCall({
+    required String circleId,
+    required String calleeId,
+  }) async {
+    try {
+      if (!await _ensurePermissions()) return;
+      await _initMediaAndPeerConnection();
+      if (_disposed) return;
+
+      final offer = await _peerConnection!.createOffer();
+      await _peerConnection!.setLocalDescription(offer);
+
+      final session = await repository.createCall(
+        circleId: circleId,
+        calleeId: calleeId,
+        callType: callType,
+        offer: offer.toMap(),
+      );
+      if (_disposed) {
+        await repository.updateCallStatus(callId: session.id, status: 'ended');
+        return;
+      }
+
+      _callId = session.id;
+      _phase = CallPhase.ringing;
+      _notify();
+
+      for (final queued in _pendingLocalCandidates) {
+        await repository.addIceCandidate(callId: session.id, candidate: queued);
+      }
+      _pendingLocalCandidates.clear();
+
+      _listenSignaling(session.id);
+
+      _ringTimeoutTimer = Timer(const Duration(seconds: 45), () {
+        if (!_disposed && _phase == CallPhase.ringing) {
+          endCall(status: 'missed');
+        }
+      });
+    } catch (e) {
+      _setError('Could not start call: $e');
+    }
+  }
+
+  /// Callee flow: captures media, sets remote offer, sends SDP answer,
+  /// and exchanges ICE candidates.
+  Future<void> acceptIncomingCall(CallSession session) async {
+    try {
+      _callId = session.id;
+      _phase = CallPhase.connecting;
+      _notify();
+
+      if (!await _ensurePermissions()) {
+        await repository.updateCallStatus(
+          callId: session.id,
+          status: 'declined',
+        );
+        return;
+      }
+
+      await _initMediaAndPeerConnection();
+      if (_disposed) return;
+
+      final offerMap = session.offer;
+      if (offerMap == null) {
+        _setError('Invalid call offer.');
+        return;
+      }
+
+      await _peerConnection!.setRemoteDescription(
+        RTCSessionDescription(
+          offerMap['sdp'] as String?,
+          offerMap['type'] as String?,
+        ),
+      );
+      _remoteDescriptionSet = true;
+      await _flushRemoteCandidates();
+
+      final answer = await _peerConnection!.createAnswer();
+      await _peerConnection!.setLocalDescription(answer);
+
+      await repository.answerCall(
+        callId: session.id,
+        answer: answer.toMap(),
+      );
+
+      _listenSignaling(session.id);
+      _onCallConnected();
+    } catch (e) {
+      _setError('Could not connect call: $e');
+    }
+  }
+
+  void _listenSignaling(String callId) {
+    _callSub = repository.watchCall(callId).listen((session) async {
+      if (_disposed || session == null) return;
+
+      if (session.answer != null && !_remoteDescriptionSet) {
+        _remoteDescriptionSet = true;
+        final ans = session.answer!;
+        await _peerConnection?.setRemoteDescription(
+          RTCSessionDescription(
+            ans['sdp'] as String?,
+            ans['type'] as String?,
+          ),
+        );
+        await _flushRemoteCandidates();
+        _onCallConnected();
+      }
+
+      if (session.isTerminal && !_isEnding) {
+        _ringTimeoutTimer?.cancel();
+        _durationTimer?.cancel();
+        _phase = switch (session.status) {
+          'declined' => CallPhase.declined,
+          'missed' => CallPhase.missed,
+          _ => CallPhase.ended,
+        };
+        _notify();
+        await _cleanupWebRtc();
+      }
+    });
+
+    _iceSub = repository.watchIceCandidates(callId).listen((candidates) async {
+      if (_disposed) return;
+      for (final row in candidates) {
+        if (row.senderId == currentUserId) continue;
+        if (!_processedCandidateIds.add(row.id)) continue;
+
+        final c = row.candidate;
+        final rtcCandidate = RTCIceCandidate(
+          c['candidate'] as String?,
+          c['sdpMid'] as String?,
+          (c['sdpMLineIndex'] as num?)?.toInt(),
+        );
+
+        if (_remoteDescriptionSet && _peerConnection != null) {
+          await _peerConnection!.addCandidate(rtcCandidate);
+        } else {
+          _pendingRemoteCandidates.add(rtcCandidate);
+        }
+      }
+    });
+  }
+
+  Future<void> _flushRemoteCandidates() async {
+    if (_peerConnection == null || _pendingRemoteCandidates.isEmpty) return;
+    for (final candidate in _pendingRemoteCandidates) {
+      await _peerConnection!.addCandidate(candidate);
+    }
+    _pendingRemoteCandidates.clear();
+  }
+
+  void _onCallConnected() {
+    if (_phase == CallPhase.connected) return;
+    _ringTimeoutTimer?.cancel();
+    _phase = CallPhase.connected;
+    _durationTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_disposed && _phase == CallPhase.connected) {
+        _durationSeconds++;
+        _notify();
+      }
+    });
+    _notify();
+  }
+
+  void toggleMute() {
+    if (_localStream == null) return;
+    _isMuted = !_isMuted;
+    for (final track in _localStream!.getAudioTracks()) {
+      track.enabled = !_isMuted;
+    }
+    _notify();
+  }
+
+  void toggleCamera() {
+    if (_localStream == null || !isVideo) return;
+    _isCameraOff = !_isCameraOff;
+    for (final track in _localStream!.getVideoTracks()) {
+      track.enabled = !_isCameraOff;
+    }
+    _notify();
+  }
+
+  Future<void> toggleSpeaker() async {
+    _isSpeakerOn = !_isSpeakerOn;
+    await Helper.setSpeakerphoneOn(_isSpeakerOn);
+    _notify();
+  }
+
+  Future<void> switchCamera() async {
+    if (_localStream == null || !isVideo) return;
+    final videoTracks = _localStream!.getVideoTracks();
+    if (videoTracks.isEmpty) return;
+    await Helper.switchCamera(videoTracks.first);
+  }
+
+  Future<void> endCall({String status = 'ended'}) async {
+    if (_isEnding) return;
+    _isEnding = true;
+    _ringTimeoutTimer?.cancel();
+    _durationTimer?.cancel();
+
+    final id = _callId;
+    if (id != null &&
+        _phase != CallPhase.declined &&
+        _phase != CallPhase.missed) {
+      try {
+        await repository.updateCallStatus(callId: id, status: status);
+      } catch (_) {
+        // Best-effort status update on hangup.
+      }
+    }
+
+    _phase = switch (status) {
+      'declined' => CallPhase.declined,
+      'missed' => CallPhase.missed,
+      _ => CallPhase.ended,
+    };
+    _notify();
+    await _cleanupWebRtc();
+  }
+
+  Future<void> _cleanupWebRtc() async {
+    await _callSub?.cancel();
+    _callSub = null;
+    await _iceSub?.cancel();
+    _iceSub = null;
+
+    if (_localStream != null) {
+      for (final track in _localStream!.getTracks()) {
+        await track.stop();
+      }
+      await _localStream!.dispose();
+      _localStream = null;
+    }
+
+    if (_peerConnection != null) {
+      await _peerConnection!.close();
+      await _peerConnection!.dispose();
+      _peerConnection = null;
+    }
+  }
+
+  void _setError(String message) {
+    _errorMessage = message;
+    _phase = CallPhase.error;
+    _notify();
+  }
+
+  void _notify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _ringTimeoutTimer?.cancel();
+    _durationTimer?.cancel();
+    _cleanupWebRtc().whenComplete(() {
+      if (_renderersInitialized) {
+        localRenderer.srcObject = null;
+        remoteRenderer.srcObject = null;
+        localRenderer.dispose();
+        remoteRenderer.dispose();
+      }
+    });
+    super.dispose();
+  }
+}

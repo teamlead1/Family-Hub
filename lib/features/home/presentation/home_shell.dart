@@ -10,6 +10,9 @@ import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../auth/presentation/edit_profile_screen.dart';
 import '../../board/presentation/board_tab.dart';
+import '../../calls/domain/call_session.dart';
+import '../../calls/presentation/call_providers.dart';
+import '../../calls/presentation/incoming_call_screen.dart';
 import '../../chats/presentation/chat_room_screen.dart';
 import '../../chats/presentation/chats_tab.dart';
 import '../../circle/domain/circle.dart';
@@ -29,6 +32,7 @@ class HomeShell extends ConsumerStatefulWidget {
 
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _currentIndex = 0;
+  final Set<String> _handledIncomingCallIds = {};
 
   Future<void> _signOut() async {
     final notificationService = ref.read(notificationServiceProvider);
@@ -210,6 +214,48 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
   }
 
+  Future<void> _handleIncomingCall(CallSession session) async {
+    if (!mounted) return;
+    if (_handledIncomingCallIds.contains(session.id)) return;
+    if (ref.read(isCallScreenOpenProvider)) return;
+
+    _handledIncomingCallIds.add(session.id);
+    ref.read(isCallScreenOpenProvider.notifier).state = true;
+
+    String callerName = 'Family Member';
+    String? callerAvatarUrl;
+    try {
+      final members =
+          await ref.read(circleMembersProvider(session.circleId).future);
+      for (final m in members) {
+        if (m.userId == session.callerId) {
+          if (m.profile.displayName.trim().isNotEmpty) {
+            callerName = m.profile.displayName.trim();
+          }
+          callerAvatarUrl = m.profile.avatarUrl;
+          break;
+        }
+      }
+    } catch (_) {
+      // Fallback to generic caller name if offline/cache missed.
+    }
+
+    if (!mounted) {
+      ref.read(isCallScreenOpenProvider.notifier).state = false;
+      return;
+    }
+
+    await Navigator.of(context).push(
+      AppPageRoute<void>(
+        builder: (_) => IncomingCallScreen(
+          session: session,
+          callerName: callerName,
+          callerAvatarUrl: callerAvatarUrl,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -217,6 +263,19 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final isOnline =
         ref.watch(isOnlineProvider.select((v) => v.valueOrNull ?? true));
     final profile = ref.watch(currentProfileProvider).valueOrNull;
+    final currentUserId = ref.watch(currentUserProvider)?.id;
+
+    if (currentUserId != null) {
+      ref.listen<AsyncValue<CallSession?>>(
+        incomingCallsProvider(currentUserId),
+        (_, next) {
+          final incoming = next.valueOrNull;
+          if (incoming != null) {
+            _handleIncomingCall(incoming);
+          }
+        },
+      );
+    }
 
     final pendingTarget = ref.watch(pendingNotificationRouteProvider);
     if (pendingTarget != null && pendingTarget.circleId == widget.circle.id) {

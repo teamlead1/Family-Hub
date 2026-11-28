@@ -10,12 +10,14 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/navigation/app_page_route.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
+import '../../calls/presentation/call_screen.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
 import '../domain/chat_message.dart';
@@ -663,6 +665,26 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     }
   }
 
+  void _startCall({
+    required String callType,
+    String? peerAvatarUrl,
+  }) {
+    final peerId = widget.peerUserId;
+    if (peerId == null) return;
+    HapticFeedback.lightImpact();
+    Navigator.of(context).push(
+      AppPageRoute<void>(
+        builder: (_) => CallScreen(
+          circleId: widget.circle.id,
+          peerUserId: peerId,
+          peerName: widget.title,
+          peerAvatarUrl: peerAvatarUrl,
+          callType: callType,
+        ),
+      ),
+    );
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
@@ -749,6 +771,26 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             ),
           ],
         ),
+        actions: isGroupChat || widget.peerUserId == null
+            ? null
+            : [
+                IconButton(
+                  tooltip: 'Audio Call',
+                  icon: const Icon(Icons.call_rounded),
+                  onPressed: () => _startCall(
+                    callType: 'audio',
+                    peerAvatarUrl: memberMap[widget.peerUserId!]?.profile.avatarUrl,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Video Call',
+                  icon: const Icon(Icons.videocam_rounded),
+                  onPressed: () => _startCall(
+                    callType: 'video',
+                    peerAvatarUrl: memberMap[widget.peerUserId!]?.profile.avatarUrl,
+                  ),
+                ),
+              ],
       ),
       body: Column(
         children: [
