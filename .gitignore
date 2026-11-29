@@ -50,5 +50,10 @@ android/app/google-services.json
 *firebase-adminsdk*.json
 supabase/.temp/
 
+# Android release signing secrets
+android/key.properties
+*.jks
+*.keystore
+
 # Widget Preview related
 .widget_preview/

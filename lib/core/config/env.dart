@@ -5,7 +5,7 @@ class Env {
   const Env._();
 
   static const String _defaultDownloadUrl =
-      'https://github.com/teamlead1/Family-Hub/releases/latest/download/app-arm64-v8a-release.apk';
+      'https://teamlead1.github.io/Family-Hub/';
 
   static String get appDownloadUrl {
     final value = dotenv.env['APP_DOWNLOAD_URL']?.trim() ?? '';
