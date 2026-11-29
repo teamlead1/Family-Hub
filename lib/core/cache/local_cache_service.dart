@@ -7,6 +7,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import '../../features/board/domain/pinned_note.dart';
 import '../../features/chats/domain/chat_message.dart';
 import '../../features/chats/domain/message_reaction.dart';
+import '../../features/circle/data/circle_repository.dart';
 import '../../features/circle/domain/circle.dart';
 import '../../features/lists/domain/list_item.dart';
 
@@ -22,6 +23,7 @@ class LocalCacheService {
   static const int maxCachedMessagesPerCircle = 200;
   static const String _activeCircleKey = 'active_circle_id';
   static const String _themeModeKey = 'theme_mode';
+  static const String _registeredPhonesKey = 'registered_phones';
 
   final Box<dynamic> _box;
 
@@ -124,6 +126,17 @@ class LocalCacheService {
     await _writeList(
       _membersKey(circleId),
       members.map((m) => m.toJson()).toList(),
+    );
+  }
+
+  List<RegisteredPhoneUser> getRegisteredPhones() {
+    return _readList(_registeredPhonesKey, RegisteredPhoneUser.fromJson);
+  }
+
+  Future<void> saveRegisteredPhones(List<RegisteredPhoneUser> users) async {
+    await _writeList(
+      _registeredPhonesKey,
+      users.map((u) => u.toJson()).toList(),
     );
   }
 

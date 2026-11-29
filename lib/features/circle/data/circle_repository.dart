@@ -184,4 +184,16 @@ class RegisteredPhoneUser {
       avatarUrl: map['avatar_url'] as String?,
     );
   }
+
+  factory RegisteredPhoneUser.fromJson(Map<String, dynamic> json) =>
+      RegisteredPhoneUser.fromMap(json);
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'display_name': displayName,
+      'phone': phone,
+      'avatar_url': avatarUrl,
+    };
+  }
 }

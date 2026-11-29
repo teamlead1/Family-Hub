@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/cache/local_cache_service.dart';
 import '../../../core/config/env.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/widgets/empty_state_view.dart';
@@ -53,6 +54,7 @@ class _AddFromContactsScreenState extends ConsumerState<AddFromContactsScreen> {
 
   bool _isLoading = true;
   bool _permissionDenied = false;
+  bool _syncFailed = false;
   String? _error;
   String _query = '';
   final Set<String> _addingUserIds = {};
@@ -79,6 +81,7 @@ class _AddFromContactsScreenState extends ConsumerState<AddFromContactsScreen> {
     setState(() {
       _isLoading = true;
       _permissionDenied = false;
+      _syncFailed = false;
       _error = null;
     });
 
@@ -123,9 +126,28 @@ class _AddFromContactsScreenState extends ConsumerState<AddFromContactsScreen> {
               .compareTo(b.contactName.toLowerCase()),
         );
 
-      final matches = await ref
-          .read(circleRepositoryProvider)
-          .findRegisteredPhones(allEntries.map((e) => e.normalizedPhone).toList());
+      final cache = ref.read(localCacheServiceProvider);
+      List<RegisteredPhoneUser> matches = cache.getRegisteredPhones();
+      var syncFailed = false;
+
+      try {
+        final phones = allEntries.map((e) => e.normalizedPhone).toList();
+        final freshMatches = <RegisteredPhoneUser>[];
+        const chunkSize = 500;
+        for (var i = 0; i < phones.length; i += chunkSize) {
+          final end =
+              (i + chunkSize < phones.length) ? i + chunkSize : phones.length;
+          final batch = await ref
+              .read(circleRepositoryProvider)
+              .findRegisteredPhones(phones.sublist(i, end));
+          freshMatches.addAll(batch);
+        }
+        matches = freshMatches;
+        await cache.saveRegisteredPhones(freshMatches);
+      } catch (_) {
+        // Keep local contacts usable offline or during transient DNS errors.
+        syncFailed = true;
+      }
 
       final matchByPhone = {for (final m in matches) m.phone: m};
 
@@ -147,6 +169,7 @@ class _AddFromContactsScreenState extends ConsumerState<AddFromContactsScreen> {
       setState(() {
         _registered = registered;
         _unregistered = unregistered;
+        _syncFailed = syncFailed;
         _isLoading = false;
       });
     } catch (e) {
@@ -241,6 +264,36 @@ class _AddFromContactsScreenState extends ConsumerState<AddFromContactsScreen> {
       appBar: AppBar(title: const Text('Add from Contacts')),
       body: Column(
         children: [
+          if (_syncFailed)
+            Material(
+              color: scheme.surfaceContainerHighest,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.cloud_off_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        "Couldn't check registered users (check internet).",
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _loadContacts,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
             child: TextField(
