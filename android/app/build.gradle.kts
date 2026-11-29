@@ -13,6 +13,10 @@ if (keystorePropertiesFile.exists()) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+base {
+    archivesName.set("Family-Hub")
+}
+
 android {
     namespace = "com.familyhub.family_hub"
     compileSdk = flutter.compileSdkVersion

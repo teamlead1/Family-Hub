@@ -257,7 +257,7 @@
       <a
         id="download-arm64"
         class="btn-primary"
-        href="https://github.com/teamlead1/Family-Hub/releases/latest/download/app-arm64-v8a-release.apk"
+        href="https://github.com/teamlead1/Family-Hub/releases/latest/download/Family-Hub.apk"
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -268,7 +268,7 @@
       </a>
 
       <div class="alt-links">
-        Older phone? <a href="https://github.com/teamlead1/Family-Hub/releases/latest/download/app-armeabi-v7a-release.apk">32-bit APK</a>
+        Older phone? <a id="download-arm32" href="https://github.com/teamlead1/Family-Hub/releases/latest/download/Family-Hub-32bit.apk">32-bit APK</a>
         &nbsp;•&nbsp;
         <a href="https://github.com/teamlead1/Family-Hub/releases/latest">Release notes</a>
       </div>
@@ -321,7 +321,11 @@
         if (!res.ok) return;
         const data = await res.json();
         const tag = data.tag_name || '';
-        const arm64 = (data.assets || []).find((a) => a.name === 'app-arm64-v8a-release.apk');
+        const assets = data.assets || [];
+        const arm64 = assets.find((a) => a.name === 'Family-Hub.apk')
+          || assets.find((a) => a.name.endsWith('.apk') && a.name.includes('arm64'));
+        const arm32 = assets.find((a) => a.name === 'Family-Hub-32bit.apk')
+          || assets.find((a) => a.name.endsWith('.apk') && a.name.includes('armeabi-v7a'));
         const sizeMb = arm64 && arm64.size ? `${(arm64.size / (1024 * 1024)).toFixed(1)} MB` : '';
         const parts = ['Android APK'];
         if (tag) parts.push(tag);
@@ -333,6 +337,10 @@
         if (arm64 && arm64.browser_download_url) {
           const btn = document.getElementById('download-arm64');
           if (btn) btn.href = arm64.browser_download_url;
+        }
+        if (arm32 && arm32.browser_download_url) {
+          const btn32 = document.getElementById('download-arm32');
+          if (btn32) btn32.href = arm32.browser_download_url;
         }
       } catch (_) {
         // Fallback static links remain active.
