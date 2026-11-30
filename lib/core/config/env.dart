@@ -32,4 +32,11 @@ class Env {
     }
     return value;
   }
+
+  static String get turnUrl => (dotenv.env['TURN_URL'] ?? '').trim();
+
+  static String get turnUsername => (dotenv.env['TURN_USERNAME'] ?? '').trim();
+
+  static String get turnCredential =>
+      (dotenv.env['TURN_CREDENTIAL'] ?? '').trim();
 }

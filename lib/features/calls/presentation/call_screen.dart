@@ -150,8 +150,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
   Widget _buildVideoCallUi(BuildContext context, CallController c) {
     final theme = Theme.of(context);
-    final showRemoteVideo =
-        c.phase == CallPhase.connected || c.hasRemoteVideo;
+    final showRemoteVideo = c.renderersReady && c.hasRemoteVideo;
+    final showLocalPreview =
+        !c.isCameraOff && c.renderersReady && c.hasLocalVideo;
 
     return Stack(
       fit: StackFit.expand,
@@ -159,12 +160,13 @@ class _CallScreenState extends ConsumerState<CallScreen>
         if (showRemoteVideo)
           RTCVideoView(
             c.remoteRenderer,
+            key: ValueKey('remote_${c.remoteRenderer.textureId}'),
             objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
           )
         else
           _buildDarkAudioBackdrop(context, c),
 
-        if (!c.isCameraOff)
+        if (showLocalPreview)
           Positioned(
             top: MediaQuery.paddingOf(context).top + 68,
             right: 16,
@@ -183,6 +185,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 ),
                 child: RTCVideoView(
                   c.localRenderer,
+                  key: ValueKey('local_${c.localRenderer.textureId}'),
                   mirror: true,
                   objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                 ),

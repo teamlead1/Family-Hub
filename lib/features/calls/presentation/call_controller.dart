@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/config/env.dart';
 import '../data/call_repository.dart';
 import '../data/callkit_service.dart';
 import '../domain/call_session.dart';
@@ -36,16 +37,31 @@ class CallController extends ChangeNotifier {
   final RTCVideoRenderer localRenderer = RTCVideoRenderer();
   final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
 
-  static const Map<String, dynamic> _rtcConfig = {
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-      {'urls': 'stun:stun1.l.google.com:19302'},
-    ],
-    'sdpSemantics': 'unified-plan',
-  };
+  Map<String, dynamic> _buildRtcConfig() {
+    final iceServers = <Map<String, dynamic>>[
+      const {'urls': 'stun:stun.l.google.com:19302'},
+      const {'urls': 'stun:stun1.l.google.com:19302'},
+    ];
+
+    final turnUrl = Env.turnUrl;
+    if (turnUrl.isNotEmpty) {
+      iceServers.add({
+        'urls': turnUrl,
+        if (Env.turnUsername.isNotEmpty) 'username': Env.turnUsername,
+        if (Env.turnCredential.isNotEmpty) 'credential': Env.turnCredential,
+      });
+    }
+
+    return {
+      'iceServers': iceServers,
+      'sdpSemantics': 'unified-plan',
+    };
+  }
 
   RTCPeerConnection? _peerConnection;
   MediaStream? _localStream;
+  MediaStream? _remoteStream;
+  Future<MediaStream>? _remoteStreamFuture;
   String? _callId;
 
   StreamSubscription<CallSession?>? _callSub;
@@ -59,7 +75,8 @@ class CallController extends ChangeNotifier {
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   final Set<String> _processedCandidateIds = {};
 
-  bool _remoteDescriptionSet = false;
+  bool _hasRemoteDescription = false;
+  bool _settingRemoteDescription = false;
   bool _renderersInitialized = false;
   bool _disposed = false;
   bool _isEnding = false;
@@ -68,6 +85,7 @@ class CallController extends ChangeNotifier {
   bool _isMuted = false;
   bool _isCameraOff = false;
   bool _isSpeakerOn;
+  bool _hasLocalVideo = false;
   bool _hasRemoteVideo = false;
   int _durationSeconds = 0;
   String? _errorMessage;
@@ -77,6 +95,8 @@ class CallController extends ChangeNotifier {
   bool get isMuted => _isMuted;
   bool get isCameraOff => _isCameraOff;
   bool get isSpeakerOn => _isSpeakerOn;
+  bool get renderersReady => _renderersInitialized;
+  bool get hasLocalVideo => _hasLocalVideo;
   bool get hasRemoteVideo => _hasRemoteVideo;
   int get durationSeconds => _durationSeconds;
   String? get errorMessage => _errorMessage;
@@ -109,6 +129,7 @@ class CallController extends ChangeNotifier {
       await localRenderer.initialize();
       await remoteRenderer.initialize();
       _renderersInitialized = true;
+      _notify();
     }
 
     final mediaConstraints = <String, dynamic>{
@@ -124,22 +145,29 @@ class CallController extends ChangeNotifier {
     };
 
     _localStream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+    if (_disposed || _isEnding) return;
+
     localRenderer.srcObject = _localStream;
+    _hasLocalVideo = isVideo && _localStream!.getVideoTracks().isNotEmpty;
+    _notify();
 
     await Helper.setSpeakerphoneOn(_isSpeakerOn);
 
-    _peerConnection = await createPeerConnection(_rtcConfig);
+    _peerConnection = await createPeerConnection(_buildRtcConfig());
 
     for (final track in _localStream!.getTracks()) {
       await _peerConnection!.addTrack(track, _localStream!);
     }
 
-    _peerConnection!.onTrack = (RTCTrackEvent event) {
+    _peerConnection!.onTrack = (RTCTrackEvent event) async {
       if (_disposed) return;
       if (event.streams.isNotEmpty) {
         remoteRenderer.srcObject = event.streams.first;
       } else {
-        remoteRenderer.srcObject ??= event.streams.firstOrNull;
+        final remoteStream = await _getOrCreateRemoteStream();
+        if (_disposed) return;
+        await remoteStream.addTrack(event.track);
+        remoteRenderer.srcObject = remoteStream;
       }
       if (event.track.kind == 'video') {
         _hasRemoteVideo = true;
@@ -201,8 +229,17 @@ class CallController extends ChangeNotifier {
     }
   }
 
+  Future<MediaStream> _getOrCreateRemoteStream() async {
+    final existing = _remoteStream;
+    if (existing != null) return existing;
+    final stream =
+        await (_remoteStreamFuture ??= createLocalMediaStream('remote'));
+    _remoteStream = stream;
+    return stream;
+  }
+
   void _scheduleDisconnectFallback() {
-    _disconnectFallbackTimer ??= Timer(const Duration(seconds: 3), () {
+    _disconnectFallbackTimer ??= Timer(const Duration(seconds: 8), () {
       if (!_disposed && !_isEnding) {
         endCall(status: 'ended');
       }
@@ -296,7 +333,7 @@ class CallController extends ChangeNotifier {
           offerMap['type'] as String?,
         ),
       );
-      _remoteDescriptionSet = true;
+      _hasRemoteDescription = true;
       await _flushRemoteCandidates();
       if (_disposed || _isEnding) return;
 
@@ -337,17 +374,24 @@ class CallController extends ChangeNotifier {
     _callSub = repository.watchCall(callId).listen((session) async {
       if (_disposed || session == null) return;
 
-      if (session.answer != null && !_remoteDescriptionSet) {
-        _remoteDescriptionSet = true;
-        final ans = session.answer!;
-        await _peerConnection?.setRemoteDescription(
-          RTCSessionDescription(
-            ans['sdp'] as String?,
-            ans['type'] as String?,
-          ),
-        );
-        await _flushRemoteCandidates();
-        _onCallConnected();
+      if (session.answer != null &&
+          !_hasRemoteDescription &&
+          !_settingRemoteDescription) {
+        _settingRemoteDescription = true;
+        try {
+          final ans = session.answer!;
+          await _peerConnection?.setRemoteDescription(
+            RTCSessionDescription(
+              ans['sdp'] as String?,
+              ans['type'] as String?,
+            ),
+          );
+          _hasRemoteDescription = true;
+          await _flushRemoteCandidates();
+          _onCallConnected();
+        } finally {
+          _settingRemoteDescription = false;
+        }
       }
 
       if (session.isTerminal) {
@@ -368,7 +412,7 @@ class CallController extends ChangeNotifier {
           (c['sdpMLineIndex'] as num?)?.toInt(),
         );
 
-        if (_remoteDescriptionSet && _peerConnection != null) {
+        if (_hasRemoteDescription && _peerConnection != null) {
           await _peerConnection!.addCandidate(rtcCandidate);
         } else {
           _pendingRemoteCandidates.add(rtcCandidate);
@@ -400,10 +444,11 @@ class CallController extends ChangeNotifier {
 
   Future<void> _flushRemoteCandidates() async {
     if (_peerConnection == null || _pendingRemoteCandidates.isEmpty) return;
-    for (final candidate in _pendingRemoteCandidates) {
+    final queued = List<RTCIceCandidate>.from(_pendingRemoteCandidates);
+    _pendingRemoteCandidates.clear();
+    for (final candidate in queued) {
       await _peerConnection!.addCandidate(candidate);
     }
-    _pendingRemoteCandidates.clear();
   }
 
   void _onCallConnected() {
@@ -499,6 +544,12 @@ class CallController extends ChangeNotifier {
       }
       await _localStream!.dispose();
       _localStream = null;
+    }
+
+    _remoteStreamFuture = null;
+    if (_remoteStream != null) {
+      await _remoteStream!.dispose();
+      _remoteStream = null;
     }
 
     if (_peerConnection != null) {

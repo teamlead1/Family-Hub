@@ -78,15 +78,21 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          TURN_URL: ${{ secrets.TURN_URL }}
+          TURN_USERNAME: ${{ secrets.TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.TURN_CREDENTIAL }}
         run: |
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
             echo "Missing required Supabase secrets."
             exit 1
           fi
 
-          printf 'SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\nAPP_DOWNLOAD_URL=https://teamlead1.github.io/Family-Hub/\n' \
+          printf 'SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\nAPP_DOWNLOAD_URL=https://teamlead1.github.io/Family-Hub/\nTURN_URL=%s\nTURN_USERNAME=%s\nTURN_CREDENTIAL=%s\n' \
             "$SUPABASE_URL" \
-            "$SUPABASE_ANON_KEY" > .env
+            "$SUPABASE_ANON_KEY" \
+            "$TURN_URL" \
+            "$TURN_USERNAME" \
+            "$TURN_CREDENTIAL" > .env
 
       - name: Configure Firebase google-services.json
         if: steps.version.outputs.should_release == 'true'
