@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../data/call_repository.dart';
 import '../data/callkit_service.dart';
@@ -49,8 +50,10 @@ class CallController extends ChangeNotifier {
 
   StreamSubscription<CallSession?>? _callSub;
   StreamSubscription<List<CallIceCandidate>>? _iceSub;
+  RealtimeChannel? _callUpdateChannel;
   Timer? _durationTimer;
   Timer? _ringTimeoutTimer;
+  Timer? _disconnectFallbackTimer;
 
   final List<Map<String, dynamic>> _pendingLocalCandidates = [];
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
@@ -155,15 +158,60 @@ class CallController extends ChangeNotifier {
       }
     };
 
-    _peerConnection!.onConnectionState = (RTCPeerConnectionState state) {
-      if (_disposed) return;
-      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected &&
-          _phase != CallPhase.connected) {
-        _onCallConnected();
-      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        _setError('Connection failed. Please check your network.');
+    _peerConnection!.onIceConnectionState = _handleIceConnectionState;
+    _peerConnection!.onConnectionState = _handlePeerConnectionState;
+  }
+
+  void _handleIceConnectionState(RTCIceConnectionState state) {
+    if (_disposed || _isEnding) return;
+    switch (state) {
+      case RTCIceConnectionState.RTCIceConnectionStateConnected:
+      case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+        _cancelDisconnectFallback();
+        if (_phase != CallPhase.connected) {
+          _onCallConnected();
+        }
+      case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
+        _scheduleDisconnectFallback();
+      case RTCIceConnectionState.RTCIceConnectionStateFailed:
+      case RTCIceConnectionState.RTCIceConnectionStateClosed:
+        _cancelDisconnectFallback();
+        endCall(status: 'ended');
+      default:
+        break;
+    }
+  }
+
+  void _handlePeerConnectionState(RTCPeerConnectionState state) {
+    if (_disposed || _isEnding) return;
+    switch (state) {
+      case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+        _cancelDisconnectFallback();
+        if (_phase != CallPhase.connected) {
+          _onCallConnected();
+        }
+      case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+        _scheduleDisconnectFallback();
+      case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+      case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
+        _cancelDisconnectFallback();
+        endCall(status: 'ended');
+      default:
+        break;
+    }
+  }
+
+  void _scheduleDisconnectFallback() {
+    _disconnectFallbackTimer ??= Timer(const Duration(seconds: 3), () {
+      if (!_disposed && !_isEnding) {
+        endCall(status: 'ended');
       }
-    };
+    });
+  }
+
+  void _cancelDisconnectFallback() {
+    _disconnectFallbackTimer?.cancel();
+    _disconnectFallbackTimer = null;
   }
 
   /// Caller flow: captures media, creates SDP offer, inserts `call_sessions`,
@@ -220,6 +268,10 @@ class CallController extends ChangeNotifier {
       _phase = CallPhase.connecting;
       _notify();
 
+      // Start signaling immediately so a caller hangup during media setup
+      // is observed right away rather than missed.
+      _listenSignaling(session.id);
+
       if (!await _ensurePermissions()) {
         await repository.updateCallStatus(
           callId: session.id,
@@ -227,9 +279,10 @@ class CallController extends ChangeNotifier {
         );
         return;
       }
+      if (_disposed || _isEnding) return;
 
       await _initMediaAndPeerConnection();
-      if (_disposed) return;
+      if (_disposed || _isEnding) return;
 
       final offerMap = session.offer;
       if (offerMap == null) {
@@ -245,23 +298,42 @@ class CallController extends ChangeNotifier {
       );
       _remoteDescriptionSet = true;
       await _flushRemoteCandidates();
+      if (_disposed || _isEnding) return;
 
       final answer = await _peerConnection!.createAnswer();
       await _peerConnection!.setLocalDescription(answer);
+      if (_disposed || _isEnding) return;
 
-      await repository.answerCall(
+      final answered = await repository.answerCall(
         callId: session.id,
         answer: answer.toMap(),
       );
+      if (!answered) {
+        final latest = await repository.getCallById(session.id);
+        await _handleRemoteTerminalStatus(latest?.status ?? 'ended');
+        return;
+      }
 
-      _listenSignaling(session.id);
       _onCallConnected();
     } catch (e) {
-      _setError('Could not connect call: $e');
+      if (!_isEnding) {
+        _setError('Could not connect call: $e');
+      }
     }
   }
 
   void _listenSignaling(String callId) {
+    _callUpdateChannel = repository.subscribeToCallUpdates(
+      callId,
+      (newRecord) {
+        if (_disposed) return;
+        final status = (newRecord['status'] as String?)?.trim() ?? '';
+        if (status == 'ended' || status == 'declined' || status == 'missed') {
+          _handleRemoteTerminalStatus(status);
+        }
+      },
+    );
+
     _callSub = repository.watchCall(callId).listen((session) async {
       if (_disposed || session == null) return;
 
@@ -278,21 +350,13 @@ class CallController extends ChangeNotifier {
         _onCallConnected();
       }
 
-      if (session.isTerminal && !_isEnding) {
-        _ringTimeoutTimer?.cancel();
-        _durationTimer?.cancel();
-        _phase = switch (session.status) {
-          'declined' => CallPhase.declined,
-          'missed' => CallPhase.missed,
-          _ => CallPhase.ended,
-        };
-        _notify();
-        await _cleanupWebRtc();
+      if (session.isTerminal) {
+        await _handleRemoteTerminalStatus(session.status);
       }
     });
 
     _iceSub = repository.watchIceCandidates(callId).listen((candidates) async {
-      if (_disposed) return;
+      if (_disposed || _isEnding) return;
       for (final row in candidates) {
         if (row.senderId == currentUserId) continue;
         if (!_processedCandidateIds.add(row.id)) continue;
@@ -311,6 +375,27 @@ class CallController extends ChangeNotifier {
         }
       }
     });
+  }
+
+  Future<void> _handleRemoteTerminalStatus(String status) async {
+    if (_disposed || _isEnding) return;
+    _isEnding = true;
+    _cancelDisconnectFallback();
+    _ringTimeoutTimer?.cancel();
+    _durationTimer?.cancel();
+
+    final id = _callId;
+    if (id != null) {
+      await endCallKitById(id);
+    }
+
+    _phase = switch (status) {
+      'declined' => CallPhase.declined,
+      'missed' => CallPhase.missed,
+      _ => CallPhase.ended,
+    };
+    _notify();
+    await _cleanupWebRtc();
   }
 
   Future<void> _flushRemoteCandidates() async {
@@ -368,6 +453,7 @@ class CallController extends ChangeNotifier {
   Future<void> endCall({String status = 'ended'}) async {
     if (_isEnding) return;
     _isEnding = true;
+    _cancelDisconnectFallback();
     _ringTimeoutTimer?.cancel();
     _durationTimer?.cancel();
 
@@ -393,10 +479,19 @@ class CallController extends ChangeNotifier {
   }
 
   Future<void> _cleanupWebRtc() async {
+    _cancelDisconnectFallback();
     await _callSub?.cancel();
     _callSub = null;
     await _iceSub?.cancel();
     _iceSub = null;
+
+    final channel = _callUpdateChannel;
+    _callUpdateChannel = null;
+    if (channel != null) {
+      try {
+        await repository.removeChannel(channel);
+      } catch (_) {}
+    }
 
     if (_localStream != null) {
       for (final track in _localStream!.getTracks()) {

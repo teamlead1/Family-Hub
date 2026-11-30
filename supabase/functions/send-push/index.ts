@@ -123,6 +123,7 @@ Deno.serve(async (req: Request) => {
   const expectedSecret = Deno.env.get("WEBHOOK_SECRET");
   const receivedSecret = req.headers.get("x-webhook-secret");
   if (!expectedSecret || receivedSecret !== expectedSecret) {
+    console.error("[send-push] Unauthorized webhook call (secret mismatch)");
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
@@ -134,6 +135,7 @@ Deno.serve(async (req: Request) => {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
   if (!serviceAccountRaw || !supabaseUrl || !serviceRoleKey) {
+    console.error("[send-push] Missing required server environment variables");
     return new Response(
       JSON.stringify({ error: "Missing required server environment variables" }),
       { status: 500, headers: { "Content-Type": "application/json" } },
@@ -143,6 +145,7 @@ Deno.serve(async (req: Request) => {
   const payload: WebhookPayload = await req.json();
   const record = payload?.record;
   if (!record || !record.circle_id || !record.sender_id) {
+    console.error("[send-push] Invalid message record:", JSON.stringify(payload));
     return new Response(JSON.stringify({ error: "Invalid message record" }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
@@ -152,56 +155,87 @@ Deno.serve(async (req: Request) => {
   const supabase = createClient(supabaseUrl, serviceRoleKey);
 
   // 1. Fetch sender display name
-  const { data: senderProfile } = await supabase
+  const { data: senderProfile, error: senderErr } = await supabase
     .from("profiles")
     .select("display_name")
     .eq("id", record.sender_id)
     .maybeSingle();
 
+  if (senderErr) {
+    console.error("[send-push] Error fetching sender profile:", senderErr);
+  }
+
   const senderName =
     senderProfile?.display_name?.trim() || "Family Member";
 
   // 2. Collect recipient tokens
+  let recipientCount = 0;
   const tokens: Array<{ userId: string; token: string }> = [];
 
   if (record.receiver_id) {
     if (record.receiver_id !== record.sender_id) {
-      const { data: receiverProfile } = await supabase
+      const { data: receiverProfile, error: receiverErr } = await supabase
         .from("profiles")
         .select("id, fcm_token")
         .eq("id", record.receiver_id)
         .maybeSingle();
 
-      if (receiverProfile?.fcm_token) {
-        tokens.push({
-          userId: receiverProfile.id,
-          token: receiverProfile.fcm_token,
-        });
+      if (receiverErr) {
+        console.error("[send-push] Error fetching DM receiver profile:", receiverErr);
+      }
+
+      if (receiverProfile) {
+        recipientCount = 1;
+        const hasToken = Boolean(receiverProfile.fcm_token);
+        console.log(
+          `[send-push] DM recipient=${receiverProfile.id} fcm_token_present=${hasToken}`,
+        );
+        if (receiverProfile.fcm_token) {
+          tokens.push({
+            userId: receiverProfile.id,
+            token: receiverProfile.fcm_token,
+          });
+        }
       }
     }
   } else {
-    const { data: memberRows } = await supabase
+    const { data: memberRows, error: membersErr } = await supabase
       .from("circle_members")
       .select("user_id, profiles!inner(id, fcm_token)")
       .eq("circle_id", record.circle_id)
       .neq("user_id", record.sender_id);
 
+    if (membersErr) {
+      console.error("[send-push] Error fetching circle recipients:", membersErr);
+    }
+
+    recipientCount = memberRows?.length ?? 0;
     for (const row of memberRows ?? []) {
       const profile = row.profiles as unknown as {
         id: string;
         fcm_token: string | null;
       } | null;
+      const userId = profile?.id ?? row.user_id;
+      const hasToken = Boolean(profile?.fcm_token);
+      console.log(
+        `[send-push] Circle recipient=${userId} fcm_token_present=${hasToken}`,
+      );
       if (profile?.fcm_token) {
         tokens.push({ userId: profile.id, token: profile.fcm_token });
       }
     }
   }
 
+  console.log(
+    `[send-push] message_id=${record.id} recipient_count=${recipientCount} tokens_present=${tokens.length}`,
+  );
+
   if (tokens.length === 0) {
-    return new Response(JSON.stringify({ sent: 0 }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    console.log("[send-push] No FCM tokens available; skipping FCM send.");
+    return new Response(
+      JSON.stringify({ sent: 0, recipientCount, tokensPresent: 0 }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
   }
 
   // 3. Send via FCM HTTP v1 API
@@ -217,6 +251,8 @@ Deno.serve(async (req: Request) => {
 
   let sentCount = 0;
   const staleUserIds: string[] = [];
+  const failures: Array<{ userId: string; status: number; error: unknown }> =
+    [];
 
   for (const recipient of tokens) {
     const fcmRes = await fetch(fcmEndpoint, {
@@ -236,7 +272,7 @@ Deno.serve(async (req: Request) => {
             message_id: record.id,
           },
           android: {
-            priority: "high",
+            priority: "HIGH",
             notification: {
               channel_id: ANDROID_CHANNEL_ID,
             },
@@ -245,14 +281,36 @@ Deno.serve(async (req: Request) => {
       }),
     });
 
+    const rawBody = await fcmRes.text();
+    let parsedBody: unknown = rawBody;
+    try {
+      parsedBody = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      // Preserve raw response text when non-JSON.
+    }
+
+    console.log(
+      `[send-push] FCM response user=${recipient.userId} status=${fcmRes.status} body=${rawBody}`,
+    );
+
     if (fcmRes.ok) {
       sentCount++;
     } else {
-      const errJson = await fcmRes.json().catch(() => ({}));
-      if (isStaleTokenError(errJson)) {
+      console.error(
+        "[send-push] FCM send failed:",
+        JSON.stringify({
+          userId: recipient.userId,
+          status: fcmRes.status,
+          error: parsedBody,
+        }),
+      );
+      failures.push({
+        userId: recipient.userId,
+        status: fcmRes.status,
+        error: parsedBody,
+      });
+      if (isStaleTokenError(parsedBody)) {
         staleUserIds.push(recipient.userId);
-      } else {
-        console.error("FCM send failed:", fcmRes.status, errJson);
       }
     }
   }
@@ -263,6 +321,18 @@ Deno.serve(async (req: Request) => {
       .from("profiles")
       .update({ fcm_token: null })
       .in("id", staleUserIds);
+  }
+
+  if (failures.length > 0) {
+    return new Response(
+      JSON.stringify({
+        sent: sentCount,
+        failed: failures.length,
+        cleaned: staleUserIds.length,
+        errors: failures,
+      }),
+      { status: 500, headers: { "Content-Type": "application/json" } },
+    );
   }
 
   return new Response(

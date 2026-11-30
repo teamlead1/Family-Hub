@@ -35,14 +35,23 @@ class CallRepository {
     return CallSession.fromMap(row);
   }
 
-  Future<void> answerCall({
+  /// Atomically transitions a `ringing` call to `connected` with [answer].
+  /// Returns `false` if the caller already cancelled/ended the session.
+  Future<bool> answerCall({
     required String callId,
     required Map<String, dynamic> answer,
   }) async {
-    await _client.from('call_sessions').update({
-      'status': 'connected',
-      'answer': answer,
-    }).eq('id', callId);
+    final row = await _client
+        .from('call_sessions')
+        .update({
+          'status': 'connected',
+          'answer': answer,
+        })
+        .eq('id', callId)
+        .eq('status', 'ringing')
+        .select('id')
+        .maybeSingle();
+    return row != null;
   }
 
   Future<void> updateCallStatus({
@@ -79,6 +88,33 @@ class CallRepository {
         .maybeSingle();
     if (row == null) return null;
     return CallSession.fromMap(row);
+  }
+
+  RealtimeChannel subscribeToCallUpdates(
+    String callId,
+    void Function(Map<String, dynamic> newRecord) onUpdate,
+  ) {
+    final channel = _client.channel('call_session_updates_$callId');
+    channel
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'call_sessions',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: callId,
+          ),
+          callback: (payload) {
+            onUpdate(Map<String, dynamic>.from(payload.newRecord));
+          },
+        )
+        .subscribe();
+    return channel;
+  }
+
+  Future<void> removeChannel(RealtimeChannel channel) async {
+    await _client.removeChannel(channel);
   }
 
   Stream<CallSession?> watchCall(String callId) {

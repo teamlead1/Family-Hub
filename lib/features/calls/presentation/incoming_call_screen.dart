@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/navigation/app_page_route.dart';
 import '../../../core/widgets/user_avatar.dart';
+import '../data/callkit_service.dart';
 import '../domain/call_session.dart';
 import 'call_providers.dart';
 import 'call_screen.dart';
@@ -32,6 +34,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen>
   late final AnimationController _pulseController;
   late final StateController<bool> _callOpenNotifier;
   StreamSubscription<CallSession?>? _callSub;
+  RealtimeChannel? _callUpdateChannel;
   bool _handled = false;
 
   @override
@@ -47,16 +50,34 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen>
       if (mounted) _callOpenNotifier.state = true;
     });
 
-    _callSub = ref
-        .read(callRepositoryProvider)
-        .watchCall(widget.session.id)
-        .listen((latest) {
-      if (!mounted || _handled || latest == null) return;
+    final repo = ref.read(callRepositoryProvider);
+    _callUpdateChannel = repo.subscribeToCallUpdates(
+      widget.session.id,
+      (newRecord) {
+        final status = (newRecord['status'] as String?)?.trim() ?? '';
+        if (status == 'ended' || status == 'declined' || status == 'missed') {
+          _dismissRemoteCancel();
+        }
+      },
+    );
+
+    _callSub = repo.watchCall(widget.session.id).listen((latest) {
+      if (latest == null) return;
       if (latest.isTerminal) {
-        _handled = true;
-        Navigator.of(context).maybePop();
+        _dismissRemoteCancel();
       }
     });
+  }
+
+  void _dismissRemoteCancel() {
+    if (!mounted || _handled) return;
+    setState(() => _handled = true);
+    endCallKitById(widget.session.id);
+    _callOpenNotifier.state = false;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
+    }
   }
 
   @override
@@ -65,6 +86,10 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen>
       _callOpenNotifier.state = false;
     }
     _callSub?.cancel();
+    final channel = _callUpdateChannel;
+    if (channel != null) {
+      ref.read(callRepositoryProvider).removeChannel(channel);
+    }
     _pulseController.dispose();
     super.dispose();
   }
@@ -110,9 +135,9 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen>
     final isVideo = widget.session.isVideo;
 
     return PopScope(
-      canPop: false,
+      canPop: _handled,
       onPopInvokedWithResult: (didPop, _) async {
-        if (!didPop) await _decline();
+        if (!didPop && !_handled) await _decline();
       },
       child: Scaffold(
         body: Container(

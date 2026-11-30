@@ -90,12 +90,14 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _ => 'Call ended',
       };
 
-      Future<void>.delayed(const Duration(milliseconds: 900), () {
+      Future<void>.delayed(const Duration(milliseconds: 500), () {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
-        Navigator.of(context).maybePop();
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        final navigator = Navigator.of(context);
+        if (navigator.canPop()) {
+          navigator.pop();
+        }
+        messenger?.showSnackBar(SnackBar(content: Text(message)));
       });
     }
   }
@@ -130,11 +132,14 @@ class _CallScreenState extends ConsumerState<CallScreen>
     final isVideo = c.isVideo;
 
     return PopScope(
-      canPop: false,
+      canPop: _isClosing,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
+        if (didPop || _isClosing) return;
+        setState(() => _isClosing = true);
         await c.endCall();
-        if (context.mounted) Navigator.of(context).pop();
+        if (context.mounted && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
       },
       child: Scaffold(
         backgroundColor: const Color(0xFF0B1316),
@@ -401,8 +406,12 @@ class _CallScreenState extends ConsumerState<CallScreen>
             backgroundColor: const Color(0xFFDC2626),
             onTap: () async {
               HapticFeedback.heavyImpact();
+              if (_isClosing) return;
+              setState(() => _isClosing = true);
               await c.endCall();
-              if (context.mounted) Navigator.of(context).maybePop();
+              if (context.mounted && Navigator.of(context).canPop()) {
+                Navigator.of(context).pop();
+              }
             },
           ),
         ],

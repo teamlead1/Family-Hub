@@ -112,6 +112,7 @@ Deno.serve(async (req: Request) => {
   const expectedSecret = Deno.env.get("WEBHOOK_SECRET");
   const receivedSecret = req.headers.get("x-webhook-secret");
   if (!expectedSecret || receivedSecret !== expectedSecret) {
+    console.error("[send-call-push] Unauthorized webhook call (secret mismatch)");
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
@@ -123,6 +124,7 @@ Deno.serve(async (req: Request) => {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
   if (!serviceAccountRaw || !supabaseUrl || !serviceRoleKey) {
+    console.error("[send-call-push] Missing required server environment variables");
     return new Response(
       JSON.stringify({ error: "Missing required server environment variables" }),
       { status: 500, headers: { "Content-Type": "application/json" } },
@@ -132,6 +134,7 @@ Deno.serve(async (req: Request) => {
   const payload: WebhookPayload = await req.json();
   const record = payload?.record;
   if (!record || !record.id || !record.caller_id || !record.callee_id) {
+    console.error("[send-call-push] Invalid call record:", JSON.stringify(payload));
     return new Response(JSON.stringify({ error: "Invalid call record" }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
@@ -142,9 +145,14 @@ Deno.serve(async (req: Request) => {
   const isIncoming = eventType === "INSERT" && record.status === "ringing";
   const isDismiss =
     eventType === "UPDATE" &&
-    (record.status === "ended" || record.status === "missed");
+    (record.status === "ended" ||
+      record.status === "missed" ||
+      record.status === "declined");
 
   if (!isIncoming && !isDismiss) {
+    console.log(
+      `[send-call-push] Ignored event=${eventType} status=${record.status} call_id=${record.id}`,
+    );
     return new Response(JSON.stringify({ ignored: true }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
@@ -154,18 +162,30 @@ Deno.serve(async (req: Request) => {
   const supabase = createClient(supabaseUrl, serviceRoleKey);
 
   // Fetch callee FCM token
-  const { data: calleeProfile } = await supabase
+  const { data: calleeProfile, error: calleeErr } = await supabase
     .from("profiles")
     .select("id, fcm_token")
     .eq("id", record.callee_id)
     .maybeSingle();
 
-  const fcmToken = calleeProfile?.fcm_token;
+  if (calleeErr) {
+    console.error("[send-call-push] Error fetching callee profile:", calleeErr);
+  }
+
+  const recipientCount = calleeProfile ? 1 : 0;
+  const fcmToken = calleeProfile?.fcm_token ?? null;
+  console.log(
+    `[send-call-push] event=${eventType} status=${record.status} call_id=${record.id} callee_id=${record.callee_id} recipient_count=${recipientCount} fcm_token_present=${Boolean(fcmToken)}`,
+  );
+
   if (!fcmToken) {
-    return new Response(JSON.stringify({ sent: 0 }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    console.log(
+      `[send-call-push] Missing fcm_token for callee_id=${record.callee_id}; skipping FCM send.`,
+    );
+    return new Response(
+      JSON.stringify({ sent: 0, recipientCount, fcmTokenPresent: false }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
   }
 
   let dataPayload: Record<string, string>;
@@ -221,19 +241,43 @@ Deno.serve(async (req: Request) => {
     }),
   });
 
+  const rawBody = await fcmRes.text();
+  let parsedBody: unknown = rawBody;
+  try {
+    parsedBody = rawBody ? JSON.parse(rawBody) : {};
+  } catch {
+    // Preserve raw response text when non-JSON.
+  }
+
+  console.log(
+    `[send-call-push] FCM response callee=${record.callee_id} status=${fcmRes.status} body=${rawBody}`,
+  );
+
   if (!fcmRes.ok) {
-    const errJson = await fcmRes.json().catch(() => ({}));
-    if (isStaleTokenError(errJson)) {
+    console.error(
+      "[send-call-push] Call FCM send failed:",
+      JSON.stringify({
+        calleeId: record.callee_id,
+        callId: record.id,
+        status: fcmRes.status,
+        error: parsedBody,
+      }),
+    );
+
+    if (isStaleTokenError(parsedBody)) {
       await supabase
         .from("profiles")
         .update({ fcm_token: null })
         .eq("id", record.callee_id);
-    } else {
-      console.error("Call FCM send failed:", fcmRes.status, errJson);
     }
+
     return new Response(
-      JSON.stringify({ sent: 0, status: fcmRes.status, error: errJson }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
+      JSON.stringify({
+        sent: 0,
+        fcmStatus: fcmRes.status,
+        error: parsedBody,
+      }),
+      { status: 500, headers: { "Content-Type": "application/json" } },
     );
   }
 
