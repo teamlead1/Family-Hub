@@ -54,6 +54,31 @@ final activeCircleProvider = Provider<Circle?>((ref) {
   return circles.first;
 });
 
+/// Returns the latest [Circle] metadata matching [circleId], if loaded.
+final circleByIdProvider = Provider.family<Circle?, String>((ref, circleId) {
+  final circles = ref.watch(userCirclesProvider).valueOrNull ?? const [];
+  for (final c in circles) {
+    if (c.id == circleId) return c;
+  }
+  return null;
+});
+
+/// Returns `true` when the signed-in user has `role == 'admin'` in [circleId].
+final circleIsAdminProvider = Provider.family<bool, String>((ref, circleId) {
+  final currentUserId = ref.watch(currentUserProvider)?.id;
+  if (currentUserId == null) return false;
+  final members =
+      ref.watch(circleMembersProvider(circleId)).valueOrNull ?? const [];
+  return members.any((m) => m.userId == currentUserId && m.role == 'admin');
+});
+
+/// Returns `true` when the signed-in user is an admin of the active circle.
+final isCircleAdminProvider = Provider<bool>((ref) {
+  final active = ref.watch(activeCircleProvider);
+  if (active == null) return false;
+  return ref.watch(circleIsAdminProvider(active.id));
+});
+
 final circleMembersProvider =
     StreamProvider.family<List<CircleMember>, String>((ref, circleId) async* {
   final cache = ref.watch(localCacheServiceProvider);

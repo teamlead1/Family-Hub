@@ -11,6 +11,7 @@ import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/add_from_contacts_screen.dart';
 import '../../circle/presentation/circle_providers.dart';
+import '../../circle/presentation/widgets/group_avatar.dart';
 import '../data/presence_service.dart';
 import '../domain/chat_message.dart';
 import 'chat_providers.dart';
@@ -27,10 +28,11 @@ class ChatsTab extends ConsumerWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final currentUserId = ref.watch(currentUserProvider)?.id;
-    final membersAsync = ref.watch(circleMembersProvider(circle.id));
-    final presence = ref.watch(circlePresenceProvider(circle.id));
+    final liveCircle = ref.watch(circleByIdProvider(circle.id)) ?? circle;
+    final membersAsync = ref.watch(circleMembersProvider(liveCircle.id));
+    final presence = ref.watch(circlePresenceProvider(liveCircle.id));
     final messages =
-        ref.watch(decryptedCircleMessagesProvider(circle.id)).valueOrNull ??
+        ref.watch(decryptedCircleMessagesProvider(liveCircle.id)).valueOrNull ??
             const <ChatMessage>[];
 
     return membersAsync.when(
@@ -71,11 +73,12 @@ class ChatsTab extends ConsumerWidget {
                 ? '${roomTyping.first.displayName} is typing...'
                 : '${roomTyping.length} people are typing...')
             : (_messagePreview(roomLast) ??
-                'Group chat for everyone in ${circle.name}');
+                'Group chat for everyone in ${liveCircle.name}');
 
         return RefreshIndicator(
           onRefresh: () async {
-            ref.invalidate(circleMembersProvider(circle.id));
+            ref.invalidate(circleMembersProvider(liveCircle.id));
+            ref.invalidate(userCirclesProvider);
           },
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -84,14 +87,15 @@ class ChatsTab extends ConsumerWidget {
                 index: 0,
                 child: PressableScale(
                   child: _FamilyRoomHeroCard(
-                    circleName: circle.name,
+                    circleName: liveCircle.name,
+                    avatarUrl: liveCircle.avatarUrl,
                     subtitle: roomSubtitle,
                     timestamp: roomLast?.createdAt,
                     unreadCount: roomUnread,
                     onTap: () => Navigator.of(context).push(
                       AppPageRoute<void>(
                         builder: (_) => ChatRoomScreen(
-                          circle: circle,
+                          circle: liveCircle,
                           title: 'Family Room',
                         ),
                       ),
@@ -216,10 +220,12 @@ class _FamilyRoomHeroCard extends StatelessWidget {
     required this.subtitle,
     required this.unreadCount,
     required this.onTap,
+    this.avatarUrl,
     this.timestamp,
   });
 
   final String circleName;
+  final String? avatarUrl;
   final String subtitle;
   final int unreadCount;
   final VoidCallback onTap;
@@ -255,18 +261,10 @@ class _FamilyRoomHeroCard extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Container(
-                width: 50,
-                height: 50,
-                decoration: BoxDecoration(
-                  color: scheme.primary,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(
-                  Icons.groups_rounded,
-                  color: scheme.onPrimary,
-                  size: 26,
-                ),
+              GroupAvatar(
+                avatarUrl: avatarUrl,
+                radius: 25,
+                borderRadius: BorderRadius.circular(16),
               ),
               const SizedBox(width: 14),
               Expanded(

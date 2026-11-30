@@ -8,6 +8,8 @@ class Circle {
     required this.inviteCode,
     required this.createdBy,
     required this.createdAt,
+    this.description,
+    this.avatarUrl,
   });
 
   final String id;
@@ -15,6 +17,26 @@ class Circle {
   final String inviteCode;
   final String createdBy;
   final DateTime createdAt;
+  final String? description;
+  final String? avatarUrl;
+
+  Circle copyWith({
+    String? name,
+    String? description,
+    String? avatarUrl,
+    bool clearDescription = false,
+    bool clearAvatarUrl = false,
+  }) {
+    return Circle(
+      id: id,
+      name: name ?? this.name,
+      inviteCode: inviteCode,
+      createdBy: createdBy,
+      createdAt: createdAt,
+      description: clearDescription ? null : (description ?? this.description),
+      avatarUrl: clearAvatarUrl ? null : (avatarUrl ?? this.avatarUrl),
+    );
+  }
 
   factory Circle.fromMap(Map<String, dynamic> map) {
     return Circle(
@@ -23,8 +45,12 @@ class Circle {
       inviteCode: map['invite_code'] as String,
       createdBy: map['created_by'] as String,
       createdAt: DateTime.parse(map['created_at'] as String),
+      description: map['description'] as String?,
+      avatarUrl: map['avatar_url'] as String?,
     );
   }
+
+  factory Circle.fromJson(Map<String, dynamic> json) => Circle.fromMap(json);
 }
 
 /// Circle membership joined with the member's [Profile].

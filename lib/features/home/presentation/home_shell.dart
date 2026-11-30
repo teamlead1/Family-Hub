@@ -29,6 +29,7 @@ import '../../chats/presentation/chats_tab.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_members_screen.dart';
 import '../../circle/presentation/circle_providers.dart';
+import '../../circle/presentation/widgets/group_avatar.dart';
 import '../../lists/presentation/lists_tab.dart';
 
 /// Main 3-tab Material 3 shell for an active Family Circle.
@@ -215,16 +216,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 ...circles.map((c) {
                   final isActive = c.id == widget.circle.id;
                   return ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: isActive
-                          ? Theme.of(context).colorScheme.primaryContainer
-                          : Theme.of(context).colorScheme.surfaceContainerHighest,
-                      child: Icon(
-                        Icons.groups_rounded,
-                        color: isActive
-                            ? Theme.of(context).colorScheme.primary
-                            : Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                    leading: GroupAvatar(
+                      avatarUrl: c.avatarUrl,
+                      radius: 20,
                     ),
                     title: Text(
                       c.name,

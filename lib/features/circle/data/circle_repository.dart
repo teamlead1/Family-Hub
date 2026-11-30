@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -167,6 +168,82 @@ class CircleRepository {
         'p_phone': normalizedPhone,
       },
     );
+  }
+
+  /// Uploads or replaces a circle's group avatar in `avatars/circles/<id>/avatar.jpg`.
+  Future<String> uploadCircleAvatar({
+    required String circleId,
+    required File imageFile,
+  }) async {
+    final path = 'circles/$circleId/avatar.jpg';
+    await _client.storage.from('avatars').upload(
+          path,
+          imageFile,
+          fileOptions: const FileOptions(
+            contentType: 'image/jpeg',
+            upsert: true,
+          ),
+        );
+    final publicUrl = _client.storage.from('avatars').getPublicUrl(path);
+    return '$publicUrl?v=${DateTime.now().millisecondsSinceEpoch}';
+  }
+
+  /// Updates circle metadata (`name`, `description`, `avatar_url`) as an admin.
+  Future<Circle> updateCircleInfo({
+    required String circleId,
+    String? name,
+    String? description,
+    String? avatarUrl,
+  }) async {
+    final updates = <String, dynamic>{};
+    if (name != null) {
+      final trimmedName = name.trim();
+      if (trimmedName.isEmpty) {
+        throw ArgumentError('Group name cannot be empty.');
+      }
+      updates['name'] = trimmedName;
+    }
+    if (description != null) {
+      final trimmedDesc = description.trim();
+      updates['description'] = trimmedDesc.isEmpty ? null : trimmedDesc;
+    }
+    if (avatarUrl != null) {
+      final trimmedUrl = avatarUrl.trim();
+      updates['avatar_url'] = trimmedUrl.isEmpty ? null : trimmedUrl;
+    }
+
+    if (updates.isEmpty) {
+      final existing = await _client
+          .from('circles')
+          .select()
+          .eq('id', circleId)
+          .single();
+      return Circle.fromMap(existing);
+    }
+
+    final updated = await _client
+        .from('circles')
+        .update(updates)
+        .eq('id', circleId)
+        .select()
+        .single();
+    return Circle.fromMap(updated);
+  }
+
+  /// Promotes or demotes a circle member's role (`'admin'` or `'member'`).
+  Future<void> updateMemberRole({
+    required String circleId,
+    required String userId,
+    required String role,
+  }) async {
+    if (role != 'admin' && role != 'member') {
+      throw ArgumentError('Invalid member role: $role');
+    }
+    await _client
+        .from('circle_members')
+        .update({'role': role})
+        .eq('circle_id', circleId)
+        .eq('user_id', userId);
   }
 }
 

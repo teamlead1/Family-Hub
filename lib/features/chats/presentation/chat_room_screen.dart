@@ -23,6 +23,8 @@ import '../../auth/presentation/auth_providers.dart';
 import '../../calls/presentation/call_screen.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
+import '../../circle/presentation/group_info_screen.dart';
+import '../../circle/presentation/widgets/group_avatar.dart';
 import '../data/offline_outbox_service.dart';
 import '../data/presence_service.dart';
 import '../domain/chat_message.dart';
@@ -959,6 +961,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final optimisticReactions =
         ref.watch(optimisticReactionsProvider(widget.circle.id));
     final isGroupChat = widget.peerUserId == null;
+    final liveCircle =
+        ref.watch(circleByIdProvider(widget.circle.id)) ?? widget.circle;
     final isOnline =
         ref.watch(isOnlineProvider.select((v) => v.valueOrNull ?? true));
     final presence = ref.watch(circlePresenceProvider(widget.circle.id));
@@ -987,70 +991,139 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(widget.title),
-            if (typingSummary != null)
-              Text(
-                typingSummary,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.primary,
-                  fontWeight: FontWeight.w600,
+        titleSpacing: isGroupChat ? 0 : null,
+        title: isGroupChat
+            ? InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => Navigator.of(context).push(
+                  AppPageRoute<void>(
+                    builder: (_) => GroupInfoScreen(circle: liveCircle),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      GroupAvatar(
+                        avatarUrl: liveCircle.avatarUrl,
+                        radius: 19,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    widget.title,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ],
+                            ),
+                            if (typingSummary != null)
+                              Text(
+                                typingSummary,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              )
+                            else if (otherOnlineCount > 0)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF22C55E),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      '${liveCircle.name} · $otherOnlineCount online · Tap for info',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Text(
+                                '${liveCircle.name} · Tap for group info',
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               )
-            else if (!isGroupChat && isPeerOnline)
-              Row(
-                mainAxisSize: MainAxisSize.min,
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF22C55E),
-                      shape: BoxShape.circle,
+                  Text(widget.title),
+                  if (typingSummary != null)
+                    Text(
+                      typingSummary,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    )
+                  else if (isPeerOnline)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF22C55E),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Online',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: const Color(0xFF16A34A),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    )
+                  else
+                    Text(
+                      'Direct Message',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    'Online',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: const Color(0xFF16A34A),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
                 ],
-              )
-            else if (isGroupChat && otherOnlineCount > 0)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF22C55E),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    '${widget.circle.name} · $otherOnlineCount online',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              )
-            else
-              Text(
-                isGroupChat ? widget.circle.name : 'Direct Message',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
               ),
-          ],
-        ),
         actions: isGroupChat || widget.peerUserId == null
             ? null
             : [
