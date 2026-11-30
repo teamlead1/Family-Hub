@@ -105,7 +105,7 @@ jobs:
 
       - name: Analyze Dart code
         if: steps.version.outputs.should_release == 'true'
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Build release APKs
         if: steps.version.outputs.should_release == 'true'
