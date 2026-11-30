@@ -24,6 +24,7 @@ import '../../calls/presentation/call_screen.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
 import '../../circle/presentation/group_info_screen.dart';
+import '../../circle/presentation/member_profile_screen.dart';
 import '../../circle/presentation/widgets/group_avatar.dart';
 import '../data/offline_outbox_service.dart';
 import '../data/presence_service.dart';
@@ -983,6 +984,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
         .where((uid) => uid != currentUserId)
         .length;
 
+    final peerMember =
+        widget.peerUserId == null ? null : memberMap[widget.peerUserId!];
+    final peerProfile = peerMember?.profile;
+    final rawPeerName = peerProfile?.displayName.trim() ?? '';
+    final peerName = rawPeerName.isNotEmpty ? rawPeerName : widget.title;
+
     final typingSummary = typingMembers.isEmpty
         ? null
         : (typingMembers.length == 1
@@ -991,7 +998,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: isGroupChat ? 0 : null,
+        titleSpacing: 0,
         title: isGroupChat
             ? InkWell(
                 borderRadius: BorderRadius.circular(12),
@@ -1081,48 +1088,104 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   ),
                 ),
               )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(widget.title),
-                  if (typingSummary != null)
-                    Text(
-                      typingSummary,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    )
-                  else if (isPeerOnline)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF22C55E),
-                            shape: BoxShape.circle,
+            : InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: widget.peerUserId == null
+                    ? null
+                    : () => Navigator.of(context).push(
+                          AppPageRoute<void>(
+                            builder: (_) => MemberProfileScreen(
+                              circle: liveCircle,
+                              userId: widget.peerUserId!,
+                              initialMember: peerMember,
+                              initialProfile: peerProfile,
+                              openedFromDm: true,
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          'Online',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: const Color(0xFF16A34A),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    )
-                  else
-                    Text(
-                      'Direct Message',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      UserAvatar(
+                        displayName: peerName,
+                        avatarUrl: peerProfile?.avatarUrl,
+                        seed: widget.peerUserId ?? peerName,
+                        radius: 19,
+                        showOnlineIndicator: true,
+                        isOnline: isPeerOnline,
+                        enableViewer: false,
                       ),
-                    ),
-                ],
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    peerName,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ],
+                            ),
+                            if (typingSummary != null)
+                              Text(
+                                typingSummary,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              )
+                            else if (isPeerOnline)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF22C55E),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'Online',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: const Color(0xFF16A34A),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Text(
+                                'Direct Message',
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
         actions: isGroupChat || widget.peerUserId == null
             ? null
@@ -1361,6 +1424,20 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                     senderSeed: msg.senderId,
                                     senderAvatarUrl:
                                         resolvedProfile?.avatarUrl,
+                                    onTapSender: isGroupChat
+                                        ? () => Navigator.of(context).push(
+                                              AppPageRoute<void>(
+                                                builder: (_) =>
+                                                    MemberProfileScreen(
+                                                  circle: liveCircle,
+                                                  userId: msg.senderId,
+                                                  initialMember: sender,
+                                                  initialProfile:
+                                                      resolvedProfile,
+                                                ),
+                                              ),
+                                            )
+                                        : null,
                                     reactions: msgReactions,
                                     currentUserId: currentUserId,
                                     onTapReactions: () => showWhoReactedSheet(
@@ -1598,6 +1675,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onTapReactions,
     this.onRetry,
     this.onDeleteFailed,
+    this.onTapSender,
     this.senderAvatarUrl,
   });
 
@@ -1607,6 +1685,7 @@ class _MessageBubble extends StatelessWidget {
   final bool isFailed;
   final VoidCallback? onRetry;
   final VoidCallback? onDeleteFailed;
+  final VoidCallback? onTapSender;
   final bool showGroupIdentity;
   final String senderName;
   final String senderSeed;
@@ -1696,13 +1775,16 @@ class _MessageBubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (showGroupIdentity)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text(
-                    senderName,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: senderAccent,
+                GestureDetector(
+                  onTap: onTapSender,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      senderName,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: senderAccent,
+                      ),
                     ),
                   ),
                 ),
@@ -1831,6 +1913,8 @@ class _MessageBubble extends StatelessWidget {
         avatarUrl: senderAvatarUrl,
         seed: senderSeed,
         radius: 14,
+        enableViewer: onTapSender == null,
+        onTap: onTapSender,
       ),
     );
 

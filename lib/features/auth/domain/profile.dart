@@ -4,6 +4,7 @@ class Profile {
     required this.id,
     required this.displayName,
     this.avatarUrl,
+    this.phone,
     this.fcmToken,
     this.publicKey,
     this.encryptedPrivateKey,
@@ -14,6 +15,7 @@ class Profile {
   final String id;
   final String displayName;
   final String? avatarUrl;
+  final String? phone;
   final String? fcmToken;
   final String? publicKey;
   final String? encryptedPrivateKey;
@@ -30,6 +32,7 @@ class Profile {
       id: map['id'] as String,
       displayName: (map['display_name'] as String?) ?? '',
       avatarUrl: map['avatar_url'] as String?,
+      phone: map['phone'] as String?,
       fcmToken: map['fcm_token'] as String?,
       publicKey: map['public_key'] as String?,
       encryptedPrivateKey: map['encrypted_private_key'] as String?,
@@ -45,6 +48,7 @@ class Profile {
       'id': id,
       'display_name': displayName,
       'avatar_url': avatarUrl,
+      'phone': phone,
       'fcm_token': fcmToken,
       'public_key': publicKey,
       'encrypted_private_key': encryptedPrivateKey,

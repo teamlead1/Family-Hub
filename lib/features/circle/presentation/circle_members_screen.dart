@@ -9,6 +9,7 @@ import '../../auth/presentation/auth_providers.dart';
 import '../domain/circle.dart';
 import 'add_from_contacts_screen.dart';
 import 'circle_providers.dart';
+import 'member_profile_screen.dart';
 
 /// Displays active circle info, invite code, member list, and admin/leave actions.
 class CircleMembersScreen extends ConsumerStatefulWidget {
@@ -210,6 +211,16 @@ class _CircleMembersScreenState extends ConsumerState<CircleMembersScreen> {
                     displayName: name,
                     avatarUrl: member.profile.avatarUrl,
                     seed: member.userId,
+                    enableViewer: false,
+                  ),
+                  onTap: () => Navigator.of(context).push(
+                    AppPageRoute<void>(
+                      builder: (_) => MemberProfileScreen(
+                        circle: widget.circle,
+                        userId: member.userId,
+                        initialMember: member,
+                      ),
+                    ),
                   ),
                   title: Row(
                     children: [

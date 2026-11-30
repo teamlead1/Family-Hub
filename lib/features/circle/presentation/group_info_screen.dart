@@ -17,6 +17,7 @@ import '../../chats/presentation/chat_room_screen.dart';
 import '../domain/circle.dart';
 import 'add_from_contacts_screen.dart';
 import 'circle_providers.dart';
+import 'member_profile_screen.dart';
 import 'widgets/group_avatar.dart';
 
 /// Displays Family Room group details, editable photo/name/description for
@@ -431,6 +432,22 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
               ),
               const Divider(height: 1),
               ListTile(
+                leading: const Icon(Icons.person_outline_rounded),
+                title: const Text('View Profile'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  Navigator.of(context).push(
+                    AppPageRoute<void>(
+                      builder: (_) => MemberProfileScreen(
+                        circle: circle,
+                        userId: member.userId,
+                        initialMember: member,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              ListTile(
                 leading: const Icon(Icons.chat_bubble_outline_rounded),
                 title: Text('Message $name'),
                 onTap: () {
@@ -803,6 +820,15 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
                               showOnlineIndicator: true,
                               isOnline: isMemberOnline,
                               enableViewer: false,
+                              onTap: () => Navigator.of(context).push(
+                                AppPageRoute<void>(
+                                  builder: (_) => MemberProfileScreen(
+                                    circle: circle,
+                                    userId: member.userId,
+                                    initialMember: member,
+                                  ),
+                                ),
+                              ),
                             ),
                             title: Row(
                               children: [
