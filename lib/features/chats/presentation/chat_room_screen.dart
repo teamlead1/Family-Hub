@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
@@ -26,11 +27,13 @@ import '../../circle/presentation/circle_providers.dart';
 import '../../circle/presentation/group_info_screen.dart';
 import '../../circle/presentation/member_profile_screen.dart';
 import '../../circle/presentation/widgets/group_avatar.dart';
+import '../data/link_preview_service.dart';
 import '../data/offline_outbox_service.dart';
 import '../data/presence_service.dart';
 import '../domain/chat_message.dart';
 import '../domain/message_reaction.dart';
 import 'chat_providers.dart';
+import 'widgets/link_preview_card.dart';
 import 'widgets/rich_message_widgets.dart';
 
 /// Real-time chat room for either Family Room (`peerUserId == null`) or 1-on-1 DM.
@@ -1792,11 +1795,15 @@ class _MessageBubble extends StatelessWidget {
                 attachmentWidget,
                 if (message.content.isNotEmpty) const SizedBox(height: 8),
               ],
-              if (message.content.isNotEmpty)
-                Text(
-                  message.content,
+              if (message.content.isNotEmpty) ...[
+                _LinkifiedMessageText(
+                  text: message.content,
                   style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
+                  linkColor: scheme.primary,
                 ),
+                if (extractFirstUrl(message.content) case final firstUrl?)
+                  LinkPreviewCard(url: firstUrl, isMe: isMe),
+              ],
               const SizedBox(height: 4),
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -2172,5 +2179,108 @@ class _TypingIndicatorBarState extends State<_TypingIndicatorBar>
               ),
             ),
     );
+  }
+}
+
+class _LinkifiedMessageText extends StatefulWidget {
+  const _LinkifiedMessageText({
+    required this.text,
+    required this.style,
+    required this.linkColor,
+  });
+
+  final String text;
+  final TextStyle? style;
+  final Color linkColor;
+
+  @override
+  State<_LinkifiedMessageText> createState() => _LinkifiedMessageTextState();
+}
+
+class _LinkifiedMessageTextState extends State<_LinkifiedMessageText> {
+  final List<TapGestureRecognizer> _recognizers = [];
+  late List<TextUrlMatch> _matches;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildRecognizers();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LinkifiedMessageText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) {
+      _disposeRecognizers();
+      _rebuildRecognizers();
+    }
+  }
+
+  void _rebuildRecognizers() {
+    _matches = extractUrlMatches(widget.text);
+    for (final match in _matches) {
+      final recognizer = TapGestureRecognizer()
+        ..onTap = () => launchChatExternalUrl(context, match.url);
+      _recognizers.add(recognizer);
+    }
+  }
+
+  void _disposeRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_matches.isEmpty) {
+      return Text(widget.text, style: widget.style);
+    }
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+
+    for (var i = 0; i < _matches.length; i++) {
+      final m = _matches[i];
+      if (m.start > cursor) {
+        spans.add(
+          TextSpan(
+            text: widget.text.substring(cursor, m.start),
+            style: widget.style,
+          ),
+        );
+      }
+      spans.add(
+        TextSpan(
+          text: widget.text.substring(m.start, m.end),
+          style: (widget.style ?? const TextStyle()).copyWith(
+            color: widget.linkColor,
+            decoration: TextDecoration.underline,
+            decorationColor: widget.linkColor,
+            fontWeight: FontWeight.w500,
+          ),
+          recognizer: _recognizers[i],
+        ),
+      );
+      cursor = m.end;
+    }
+
+    if (cursor < widget.text.length) {
+      spans.add(
+        TextSpan(
+          text: widget.text.substring(cursor),
+          style: widget.style,
+        ),
+      );
+    }
+
+    return Text.rich(TextSpan(children: spans));
   }
 }

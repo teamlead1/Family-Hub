@@ -9,6 +9,7 @@ import 'app.dart';
 import 'core/cache/local_cache_service.dart';
 import 'core/config/env.dart';
 import 'core/notifications/notification_service.dart';
+import 'features/chats/data/link_preview_service.dart';
 import 'features/chats/data/offline_outbox_service.dart';
 
 Future<void> main() async {
@@ -20,6 +21,7 @@ Future<void> main() async {
     await Hive.initFlutter();
     await Hive.openBox<dynamic>(LocalCacheService.boxName);
     await Hive.openBox<dynamic>(OfflineOutboxService.boxName);
+    await Hive.openBox<dynamic>(LinkPreviewService.boxName);
     await NotificationService.initializeFirebase();
 
     await Supabase.initialize(
