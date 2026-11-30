@@ -24,6 +24,9 @@ class LocalCacheService {
   static const String _activeCircleKey = 'active_circle_id';
   static const String _themeModeKey = 'theme_mode';
   static const String _registeredPhonesKey = 'registered_phones';
+  static const String _appLockEnabledKey = 'security_app_lock_enabled';
+  static const String _screenPrivacyEnabledKey =
+      'security_screen_privacy_enabled';
 
   final Box<dynamic> _box;
 
@@ -41,6 +44,19 @@ class LocalCacheService {
 
   Future<void> setThemeMode(ThemeMode mode) async {
     await _box.put(_themeModeKey, mode.name);
+  }
+
+  bool getAppLockEnabled() => _box.get(_appLockEnabledKey) == true;
+
+  Future<void> setAppLockEnabled(bool enabled) async {
+    await _box.put(_appLockEnabledKey, enabled);
+  }
+
+  bool getScreenPrivacyEnabled() =>
+      _box.get(_screenPrivacyEnabledKey) == true;
+
+  Future<void> setScreenPrivacyEnabled(bool enabled) async {
+    await _box.put(_screenPrivacyEnabledKey, enabled);
   }
 
   String? getActiveCircleId() {
@@ -142,9 +158,17 @@ class LocalCacheService {
 
   Future<void> clearAll() async {
     final savedTheme = _box.get(_themeModeKey);
+    final savedAppLock = _box.get(_appLockEnabledKey);
+    final savedScreenPrivacy = _box.get(_screenPrivacyEnabledKey);
     await _box.clear();
     if (savedTheme != null) {
       await _box.put(_themeModeKey, savedTheme);
+    }
+    if (savedAppLock != null) {
+      await _box.put(_appLockEnabledKey, savedAppLock);
+    }
+    if (savedScreenPrivacy != null) {
+      await _box.put(_screenPrivacyEnabledKey, savedScreenPrivacy);
     }
   }
 

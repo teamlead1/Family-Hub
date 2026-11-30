@@ -26,6 +26,7 @@ class ChatRepository {
 
   final SupabaseClient _client;
   final Map<String, _CachedSignedUrl> _signedUrlCache = {};
+  final Map<String, Future<String>> _inFlightSignedUrls = {};
   final Set<String> _acknowledgedMessageIds = {};
   final _random = Random.secure();
 
@@ -218,25 +219,41 @@ class ChatRepository {
   }
 
   Future<String> getSignedImageUrl(String storagePath) async {
-    if (storagePath.startsWith('http://') ||
-        storagePath.startsWith('https://')) {
-      return storagePath;
+    final trimmed = storagePath.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
     }
 
-    final cached = _signedUrlCache[storagePath];
+    final normalizedPath =
+        trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
+    final cached = _signedUrlCache[normalizedPath];
     if (cached != null && cached.isValid) {
       return cached.url;
     }
 
-    final signedUrl = await _client.storage
-        .from(_bucketName)
-        .createSignedUrl(storagePath, _signedUrlTtlSeconds);
+    final existingFuture = _inFlightSignedUrls[normalizedPath];
+    if (existingFuture != null) {
+      return existingFuture;
+    }
 
-    _signedUrlCache[storagePath] = _CachedSignedUrl(
-      url: signedUrl,
-      expiresAt: DateTime.now().add(const Duration(minutes: 50)),
-    );
-    return signedUrl;
+    final future = () async {
+      final signedUrl = await _client.storage
+          .from(_bucketName)
+          .createSignedUrl(normalizedPath, _signedUrlTtlSeconds);
+
+      _signedUrlCache[normalizedPath] = _CachedSignedUrl(
+        url: signedUrl,
+        expiresAt: DateTime.now().add(const Duration(minutes: 50)),
+      );
+      return signedUrl;
+    }();
+
+    _inFlightSignedUrls[normalizedPath] = future;
+    try {
+      return await future;
+    } finally {
+      _inFlightSignedUrls.remove(normalizedPath);
+    }
   }
 
   Future<void> markMessagesAsRead(List<String> messageIds) async {

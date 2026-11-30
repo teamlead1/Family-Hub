@@ -1503,12 +1503,18 @@ class _ChatImageThumbnail extends ConsumerWidget {
         height: 120,
         child: Center(child: Icon(Icons.broken_image_outlined, size: 36)),
       ),
-      data: (signedUrl) => GestureDetector(
+      data: (signedUrl) {
+        final cacheKey = (storagePath.startsWith('http://') ||
+                storagePath.startsWith('https://'))
+            ? null
+            : storagePath;
+        return GestureDetector(
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => _FullScreenImageViewer(
               heroTag: heroTag,
               imageUrl: signedUrl,
+              cacheKey: cacheKey,
             ),
           ),
         ),
@@ -1532,6 +1538,7 @@ class _ChatImageThumbnail extends ConsumerWidget {
                     const BoxConstraints(maxWidth: 240, maxHeight: 260),
                 child: CachedNetworkImage(
                   imageUrl: signedUrl,
+                  cacheKey: cacheKey,
                   memCacheWidth: 720,
                   fit: BoxFit.cover,
                   placeholder: (_, _) => const SizedBox(
@@ -1553,7 +1560,8 @@ class _ChatImageThumbnail extends ConsumerWidget {
             ),
           ),
         ),
-      ),
+      );
+      },
     );
   }
 }
@@ -1562,10 +1570,12 @@ class _FullScreenImageViewer extends StatelessWidget {
   const _FullScreenImageViewer({
     required this.heroTag,
     required this.imageUrl,
+    this.cacheKey,
   });
 
   final String heroTag;
   final String imageUrl;
+  final String? cacheKey;
 
   @override
   Widget build(BuildContext context) {
@@ -1590,6 +1600,7 @@ class _FullScreenImageViewer extends StatelessWidget {
             tag: heroTag,
             child: CachedNetworkImage(
               imageUrl: imageUrl,
+              cacheKey: cacheKey,
               fit: BoxFit.contain,
               placeholder: (_, _) => const CircularProgressIndicator(),
               errorWidget: (_, _, _) => Icon(

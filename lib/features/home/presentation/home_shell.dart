@@ -370,7 +370,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             ),
           ),
           IconButton(
-            tooltip: 'Profile & Theme',
+            tooltip: 'Profile & Settings',
             onPressed: () => Navigator.of(context).push(
               AppPageRoute<void>(
                 builder: (_) => EditProfileScreen(initialProfile: profile),

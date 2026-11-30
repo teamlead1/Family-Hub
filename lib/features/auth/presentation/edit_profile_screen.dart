@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/network/connectivity_providers.dart';
+import '../../../core/security/app_lock_service.dart';
 import '../../../core/theme/theme_providers.dart';
 import '../../../core/update/app_update_service.dart';
 import '../../../core/update/update_dialog.dart';
@@ -181,9 +182,10 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     final displayName = profile?.displayName ?? '';
     final effectiveAvatarUrl = _selectedPresetValue ?? profile?.avatarUrl;
     final themeMode = ref.watch(themeModeProvider);
+    final lockState = ref.watch(appLockProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Profile & Appearance')),
+      appBar: AppBar(title: const Text('Profile & Settings')),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
@@ -390,6 +392,90 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         ),
                       ],
                     ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Card(
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Security & Privacy',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Protect your family chats on this device.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SwitchListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
+                        ),
+                        secondary: const Icon(Icons.fingerprint_rounded),
+                        title: const Text(
+                          'App Lock (Fingerprint / Face / PIN)',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Lock on launch and after 30s in background',
+                        ),
+                        value: lockState.appLockEnabled,
+                        onChanged: (_isSaving || lockState.isAuthenticating)
+                            ? null
+                            : (enabled) async {
+                                HapticFeedback.lightImpact();
+                                final err = await ref
+                                    .read(appLockProvider.notifier)
+                                    .setAppLockEnabled(enabled);
+                                if (!context.mounted) return;
+                                if (err != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(err)),
+                                  );
+                                }
+                              },
+                      ),
+                      const Divider(height: 1, indent: 20, endIndent: 20),
+                      SwitchListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
+                        ),
+                        secondary: const Icon(Icons.privacy_tip_outlined),
+                        title: const Text(
+                          'Block Screenshots & Hide Preview',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Blank Recent Apps preview and block screen captures',
+                        ),
+                        value: lockState.screenPrivacyEnabled,
+                        onChanged: _isSaving
+                            ? null
+                            : (enabled) async {
+                                HapticFeedback.lightImpact();
+                                await ref
+                                    .read(appLockProvider.notifier)
+                                    .setScreenPrivacyEnabled(enabled);
+                              },
+                      ),
+                      const SizedBox(height: 6),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 16),

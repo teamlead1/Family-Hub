@@ -1,21 +1,63 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/notifications/notification_providers.dart';
+import 'core/security/app_lock_overlay.dart';
+import 'core/security/app_lock_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_providers.dart';
 import 'features/auth/presentation/auth_providers.dart';
 import 'features/auth/presentation/auth_screen.dart';
+import 'features/calls/presentation/call_providers.dart';
 import 'features/circle/presentation/circle_onboarding_screen.dart';
 import 'features/circle/presentation/circle_providers.dart';
 import 'features/home/presentation/home_shell.dart';
 
 /// Root widget for Family Hub.
-class FamilyHubApp extends ConsumerWidget {
+class FamilyHubApp extends ConsumerStatefulWidget {
   const FamilyHubApp({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<FamilyHubApp> createState() => _FamilyHubAppState();
+}
+
+class _FamilyHubAppState extends ConsumerState<FamilyHubApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final lockState = ref.read(appLockProvider);
+      final user = ref.read(currentUserProvider);
+      final isCallOpen = ref.read(isCallScreenOpenProvider);
+      if (user != null && lockState.isLocked && !isCallOpen) {
+        unawaited(ref.read(appLockProvider.notifier).authenticate());
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final user = ref.read(currentUserProvider);
+    final isCallOpen = ref.read(isCallScreenOpenProvider);
+    ref.read(appLockProvider.notifier).handleLifecycleChange(
+          state,
+          shouldEnforceLock: user != null && !isCallOpen,
+        );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final navigatorKey = ref.watch(rootNavigatorKeyProvider);
     final themeMode = ref.watch(themeModeProvider);
 
@@ -26,6 +68,19 @@ class FamilyHubApp extends ConsumerWidget {
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: themeMode,
+      builder: (context, child) {
+        final user = ref.watch(currentUserProvider);
+        final isLocked = ref.watch(appLockProvider.select((s) => s.isLocked));
+        final isCallOpen = ref.watch(isCallScreenOpenProvider);
+        final showLock = user != null && isLocked && !isCallOpen;
+
+        return Stack(
+          children: [
+            child ?? const SizedBox.shrink(),
+            if (showLock) const Positioned.fill(child: AppLockOverlay()),
+          ],
+        );
+      },
       home: const _RootGate(),
     );
   }
