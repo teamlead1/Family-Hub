@@ -4,6 +4,7 @@ import '../../../core/cache/local_cache_service.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/supabase/supabase_providers.dart';
 import '../data/chat_repository.dart';
+import '../data/local_media_service.dart';
 import '../domain/chat_message.dart';
 import '../domain/message_reaction.dart';
 
@@ -82,6 +83,10 @@ final optimisticReactionsProvider = StateNotifierProvider.family<
 
 final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   return ChatRepository(ref.watch(supabaseClientProvider));
+});
+
+final localMediaServiceProvider = Provider<LocalMediaService>((ref) {
+  return LocalMediaService();
 });
 
 final circleMessagesStreamProvider =

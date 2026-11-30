@@ -9,6 +9,8 @@ class ChatMessage {
     this.imageUrl,
     this.attachmentType = 'text',
     this.attachmentMeta,
+    this.mediaDownloadedBy = const [],
+    this.mediaPurgedAt,
     required this.isRead,
     required this.createdAt,
   });
@@ -21,6 +23,8 @@ class ChatMessage {
   final String? imageUrl;
   final String attachmentType;
   final Map<String, dynamic>? attachmentMeta;
+  final List<String> mediaDownloadedBy;
+  final DateTime? mediaPurgedAt;
   final bool isRead;
   final DateTime createdAt;
 
@@ -38,6 +42,16 @@ class ChatMessage {
         ? Map<String, dynamic>.from(rawMeta)
         : null;
 
+    final rawDownloaded = map['media_downloaded_by'];
+    final downloadedBy = rawDownloaded is List
+        ? rawDownloaded.whereType<String>().toList(growable: false)
+        : const <String>[];
+
+    final rawPurged = map['media_purged_at'] as String?;
+    final purgedAt = rawPurged != null && rawPurged.isNotEmpty
+        ? DateTime.parse(rawPurged).toLocal()
+        : null;
+
     return ChatMessage(
       id: map['id'] as String,
       circleId: map['circle_id'] as String,
@@ -47,6 +61,8 @@ class ChatMessage {
       imageUrl: imageUrl,
       attachmentType: resolvedType,
       attachmentMeta: meta,
+      mediaDownloadedBy: downloadedBy,
+      mediaPurgedAt: purgedAt,
       isRead: (map['is_read'] as bool?) ?? false,
       createdAt: DateTime.parse(map['created_at'] as String).toLocal(),
     );
@@ -65,6 +81,8 @@ class ChatMessage {
       'image_url': imageUrl,
       'attachment_type': attachmentType,
       'attachment_meta': attachmentMeta,
+      'media_downloaded_by': mediaDownloadedBy,
+      'media_purged_at': mediaPurgedAt?.toUtc().toIso8601String(),
       'is_read': isRead,
       'created_at': createdAt.toUtc().toIso8601String(),
     };

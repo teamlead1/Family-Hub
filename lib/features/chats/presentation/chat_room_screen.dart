@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -51,6 +52,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   final _imagePicker = ImagePicker();
   final Set<String> _markedIds = {};
   bool _isUploadingAttachment = false;
+  double? _attachmentProgress;
+  String? _attachmentStatusLabel;
   bool _hasText = false;
   bool _showScrollToBottom = false;
   late final StateController<String?> _activeRoomController;
@@ -285,21 +288,81 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
   }
 
+  String _ensureMp4Name(String fileName) {
+    final dot = fileName.lastIndexOf('.');
+    final base = dot > 0 ? fileName.substring(0, dot) : fileName;
+    return '$base.mp4';
+  }
+
   Future<void> _pickVideoSource() async {
     final source = await _showCameraGallerySheet(title: 'Send Video');
     if (source == null) return;
 
     final picked = await _imagePicker.pickVideo(
       source: source,
-      maxDuration: const Duration(minutes: 2),
+      maxDuration: const Duration(minutes: 5),
     );
     if (picked == null || !mounted) return;
 
-    await _uploadMedia(
-      file: File(picked.path),
-      attachmentType: 'video',
-      fileName: picked.name,
-    );
+    final localMedia = ref.read(localMediaServiceProvider);
+    setState(() {
+      _isUploadingAttachment = true;
+      _attachmentProgress = 0.0;
+      _attachmentStatusLabel = 'Preparing video...';
+    });
+
+    try {
+      final prepared = await localMedia.compressVideoForUpload(
+        File(picked.path),
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() {
+            _attachmentProgress = p;
+            _attachmentStatusLabel = 'Compressing video... ${(p * 100).round()}%';
+          });
+        },
+      );
+
+      if (!mounted) {
+        if (prepared.isTemporaryFile) {
+          await localMedia.deleteTempFile(prepared.file);
+        }
+        return;
+      }
+
+      await _uploadMedia(
+        file: prepared.file,
+        attachmentType: 'video',
+        fileName: prepared.wasCompressed
+            ? _ensureMp4Name(picked.name)
+            : picked.name,
+        mimeType: prepared.wasCompressed ? 'video/mp4' : null,
+        deleteSourceAfterUpload: prepared.isTemporaryFile,
+      );
+    } on ArgumentError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isUploadingAttachment = false;
+        _attachmentProgress = null;
+        _attachmentStatusLabel = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message.toString())),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isUploadingAttachment = false;
+        _attachmentProgress = null;
+        _attachmentStatusLabel = null;
+      });
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Failed to prepare video',
+      );
+    }
   }
 
   Future<ImageSource?> _showCameraGallerySheet({required String title}) {
@@ -344,6 +407,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     required File file,
     required String attachmentType,
     required String fileName,
+    String? mimeType,
+    bool deleteSourceAfterUpload = false,
   }) async {
     HapticFeedback.lightImpact();
     final caption = _messageController.text.trim();
@@ -351,16 +416,37 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       _messageController.clear();
     }
 
-    setState(() => _isUploadingAttachment = true);
+    final fileBytes = await file.length();
+    final sizeMb = (fileBytes / (1024 * 1024)).toStringAsFixed(1);
+    final localMedia = ref.read(localMediaServiceProvider);
+
+    if (mounted) {
+      setState(() {
+        _isUploadingAttachment = true;
+        _attachmentProgress = null;
+        _attachmentStatusLabel = attachmentType == 'video'
+            ? 'Uploading video ($sizeMb MB)...'
+            : 'Uploading attachment...';
+      });
+    }
+
     try {
-      await ref.read(chatRepositoryProvider).sendMediaMessage(
-            circleId: widget.circle.id,
-            file: file,
-            attachmentType: attachmentType,
-            fileName: fileName,
-            receiverId: widget.peerUserId,
-            caption: caption,
-          );
+      final storagePath =
+          await ref.read(chatRepositoryProvider).sendMediaMessage(
+                circleId: widget.circle.id,
+                file: file,
+                attachmentType: attachmentType,
+                fileName: fileName,
+                mimeType: mimeType,
+                receiverId: widget.peerUserId,
+                caption: caption,
+              );
+      if (attachmentType == 'video') {
+        await localMedia.saveUploadedMediaCopy(
+          sourceFile: file,
+          storagePath: storagePath,
+        );
+      }
       _scrollToBottom();
     } on ArgumentError catch (e) {
       if (!mounted) return;
@@ -379,7 +465,16 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
         fallbackPrefix: 'Failed to send attachment',
       );
     } finally {
-      if (mounted) setState(() => _isUploadingAttachment = false);
+      if (deleteSourceAfterUpload) {
+        await localMedia.deleteTempFile(file);
+      }
+      if (mounted) {
+        setState(() {
+          _isUploadingAttachment = false;
+          _attachmentProgress = null;
+          _attachmentStatusLabel = null;
+        });
+      }
     }
   }
 
@@ -654,6 +749,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
     try {
       await ref.read(chatRepositoryProvider).deleteMessage(message);
+      final mediaPath = message.imageUrl?.trim() ?? '';
+      if (mediaPath.isNotEmpty) {
+        unawaited(
+          ref.read(localMediaServiceProvider).deleteLocalMedia(mediaPath),
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       showActionErrorSnackBar(
@@ -794,7 +895,23 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       ),
       body: Column(
         children: [
-          if (_isUploadingAttachment) const LinearProgressIndicator(minHeight: 3),
+          if (_isUploadingAttachment) ...[
+            if (_attachmentStatusLabel != null)
+              Container(
+                width: double.infinity,
+                color: scheme.surfaceContainerHigh,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Text(
+                  _attachmentStatusLabel!,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            LinearProgressIndicator(value: _attachmentProgress, minHeight: 3),
+          ],
           Expanded(
             child: Stack(
               children: [

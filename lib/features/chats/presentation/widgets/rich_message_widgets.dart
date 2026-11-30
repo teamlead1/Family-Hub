@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -9,12 +10,20 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../../core/supabase/supabase_providers.dart';
 import '../../../../core/widgets/pressable_scale.dart';
 import '../../../../core/widgets/user_avatar.dart';
 import '../../../circle/domain/circle.dart';
 import '../../domain/chat_message.dart';
 import '../../domain/message_reaction.dart';
 import '../chat_providers.dart';
+
+String _formatFileSize(int? bytes) {
+  if (bytes == null || bytes <= 0) return '';
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+}
 
 /// Compact grouped emoji reaction pills below a message bubble.
 class ReactionPillsRow extends StatelessWidget {
@@ -139,44 +148,226 @@ void showWhoReactedSheet(
   );
 }
 
-/// Styled video message card that opens a full-screen [VideoPlayer] dialog.
-class VideoBubbleCard extends ConsumerWidget {
+/// Styled video message card that auto-saves received videos locally,
+/// triggers temporary cloud cleanup after receipt, and plays offline.
+class VideoBubbleCard extends ConsumerStatefulWidget {
   const VideoBubbleCard({super.key, required this.message});
 
   final ChatMessage message;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<VideoBubbleCard> createState() => _VideoBubbleCardState();
+}
+
+class _VideoBubbleCardState extends ConsumerState<VideoBubbleCard> {
+  File? _localFile;
+  String? _remoteUrl;
+  bool _checkingLocal = true;
+  bool _isDownloading = false;
+  double? _downloadProgress;
+  bool _downloadFailed = false;
+  bool _cloudPurged = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveOrAutoDownload();
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoBubbleCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldPath = oldWidget.message.imageUrl ?? '';
+    final newPath = widget.message.imageUrl ?? '';
+    if (oldWidget.message.id != widget.message.id || oldPath != newPath) {
+      _localFile = null;
+      _remoteUrl = null;
+      _checkingLocal = true;
+      _isDownloading = false;
+      _downloadProgress = null;
+      _downloadFailed = false;
+      _cloudPurged = false;
+      _resolveOrAutoDownload();
+    } else if (_localFile == null &&
+        !_isDownloading &&
+        oldWidget.message.mediaPurgedAt != widget.message.mediaPurgedAt &&
+        widget.message.mediaPurgedAt != null) {
+      setState(() {
+        _cloudPurged = true;
+        _checkingLocal = false;
+      });
+    }
+  }
+
+  Future<void> _resolveOrAutoDownload({bool userInitiatedRetry = false}) async {
+    final path = (widget.message.imageUrl ?? '').trim();
+    if (path.isEmpty) {
+      if (mounted) setState(() => _checkingLocal = false);
+      return;
+    }
+
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      if (mounted) {
+        setState(() {
+          _remoteUrl = path;
+          _checkingLocal = false;
+        });
+      }
+      return;
+    }
+
+    final localMedia = ref.read(localMediaServiceProvider);
+    final chatRepo = ref.read(chatRepositoryProvider);
+    final currentUserId = ref.read(supabaseClientProvider).auth.currentUser?.id;
+
+    final existing = await localMedia.findLocalMedia(path);
+    if (existing != null) {
+      if (currentUserId != null &&
+          widget.message.senderId != currentUserId &&
+          widget.message.mediaPurgedAt == null) {
+        unawaited(chatRepo.acknowledgeAndCleanupMedia(widget.message));
+      }
+      if (!mounted) return;
+      setState(() {
+        _localFile = existing;
+        _checkingLocal = false;
+        _isDownloading = false;
+        _downloadFailed = false;
+      });
+      return;
+    }
+
+    if (widget.message.mediaPurgedAt != null) {
+      if (mounted) {
+        setState(() {
+          _cloudPurged = true;
+          _checkingLocal = false;
+          _isDownloading = false;
+        });
+      }
+      return;
+    }
+
+    if (_isDownloading || (_downloadFailed && !userInitiatedRetry)) {
+      if (mounted && _checkingLocal) {
+        setState(() => _checkingLocal = false);
+      }
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _checkingLocal = false;
+        _isDownloading = true;
+        _downloadFailed = false;
+        _downloadProgress = localMedia.activeProgressFor(path);
+      });
+    }
+
+    try {
+      final downloaded = await localMedia.downloadToLocal(
+        storagePath: path,
+        getSignedUrl: () => chatRepo.getSignedImageUrl(path),
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() => _downloadProgress = p);
+        },
+      );
+
+      // Acknowledge & trigger cloud cleanup even if widget unmounted mid-transfer.
+      await chatRepo.acknowledgeAndCleanupMedia(widget.message);
+
+      if (!mounted) return;
+      setState(() {
+        _localFile = downloaded;
+        _isDownloading = false;
+        _downloadProgress = null;
+        _downloadFailed = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final errText = e.toString().toLowerCase();
+      final missingInCloud = errText.contains('404') ||
+          errText.contains('not_found') ||
+          errText.contains('object not found');
+      setState(() {
+        _isDownloading = false;
+        _downloadProgress = null;
+        _cloudPurged = missingInCloud;
+        _downloadFailed = !missingInCloud;
+      });
+    }
+  }
+
+  void _openVideo(String fileName) {
+    final local = _localFile;
+    final remote = _remoteUrl;
+    if (local == null && remote == null) {
+      if (_downloadFailed && !_isDownloading && !_cloudPurged) {
+        _resolveOrAutoDownload(userInitiatedRetry: true);
+      }
+      return;
+    }
+
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _FullScreenVideoDialog(
+          localFile: local,
+          videoUrl: remote,
+          title: fileName,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final path = message.imageUrl ?? '';
     final fileName =
-        (message.attachmentMeta?['file_name'] as String?) ?? 'Video';
-    final urlAsync = ref.watch(signedImageUrlProvider(path));
+        (widget.message.attachmentMeta?['file_name'] as String?) ?? 'Video';
+    final fileSize = widget.message.attachmentMeta?['file_size'] as int?;
+    final sizeLabel = _formatFileSize(fileSize);
 
-    return urlAsync.when(
-      loading: () => const SizedBox(
-        width: 220,
-        height: 110,
-        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-      ),
-      error: (_, _) => const SizedBox(
-        width: 220,
-        height: 90,
-        child: Center(child: Icon(Icons.videocam_off_outlined, size: 32)),
-      ),
-      data: (signedUrl) => RepaintBoundary(
-        child: GestureDetector(
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => _FullScreenVideoDialog(
-              videoUrl: signedUrl,
-              title: fileName,
-            ),
-          ),
-        ),
+    String statusText;
+    IconData leadingIcon;
+    Color leadingBg = scheme.primary;
+    Color leadingFg = scheme.onPrimary;
+
+    if (_localFile != null || _remoteUrl != null) {
+      statusText = sizeLabel.isNotEmpty
+          ? 'Tap to play • $sizeLabel'
+          : 'Tap to play';
+      leadingIcon = Icons.play_arrow_rounded;
+    } else if (_cloudPurged) {
+      statusText = sizeLabel.isNotEmpty
+          ? 'Cleaned from cloud • $sizeLabel'
+          : 'Cleaned from cloud';
+      leadingIcon = Icons.cloud_done_outlined;
+      leadingBg = scheme.surfaceContainerHighest;
+      leadingFg = scheme.onSurfaceVariant;
+    } else if (_downloadFailed) {
+      statusText = sizeLabel.isNotEmpty
+          ? 'Tap to retry download • $sizeLabel'
+          : 'Tap to retry download';
+      leadingIcon = Icons.refresh_rounded;
+      leadingBg = scheme.errorContainer;
+      leadingFg = scheme.onErrorContainer;
+    } else {
+      final pct = _downloadProgress != null
+          ? ' ${(_downloadProgress! * 100).round()}%'
+          : '';
+      statusText = sizeLabel.isNotEmpty
+          ? 'Saving$pct... • $sizeLabel'
+          : 'Saving$pct...';
+      leadingIcon = Icons.downloading_rounded;
+    }
+
+    return RepaintBoundary(
+      child: GestureDetector(
+        onTap: () => _openVideo(fileName),
         child: Container(
-          width: 230,
+          width: 240,
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: scheme.surface.withValues(alpha: 0.72),
@@ -191,14 +382,21 @@ class VideoBubbleCard extends ConsumerWidget {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: scheme.primary,
+                  color: leadingBg,
                   shape: BoxShape.circle,
                 ),
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  color: scheme.onPrimary,
-                  size: 28,
-                ),
+                child: (_checkingLocal || _isDownloading) &&
+                        _localFile == null &&
+                        _remoteUrl == null
+                    ? Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: CircularProgressIndicator(
+                          value: _downloadProgress,
+                          strokeWidth: 2.5,
+                          color: leadingFg,
+                        ),
+                      )
+                    : Icon(leadingIcon, color: leadingFg, size: 26),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -214,18 +412,33 @@ class VideoBubbleCard extends ConsumerWidget {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      'Tap to play video',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                    Row(
+                      children: [
+                        if (_localFile != null) ...[
+                          Icon(
+                            Icons.offline_pin_rounded,
+                            size: 13,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Expanded(
+                          child: Text(
+                            statusText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
             ],
           ),
-        ),
         ),
       ),
     );
@@ -234,11 +447,13 @@ class VideoBubbleCard extends ConsumerWidget {
 
 class _FullScreenVideoDialog extends StatefulWidget {
   const _FullScreenVideoDialog({
-    required this.videoUrl,
+    this.localFile,
+    this.videoUrl,
     required this.title,
-  });
+  }) : assert(localFile != null || videoUrl != null);
 
-  final String videoUrl;
+  final File? localFile;
+  final String? videoUrl;
   final String title;
 
   @override
@@ -253,14 +468,16 @@ class _FullScreenVideoDialogState extends State<_FullScreenVideoDialog> {
   @override
   void initState() {
     super.initState();
-    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.videoUrl))
-      ..initialize().then((_) {
-        if (!mounted) return;
-        setState(() => _initialized = true);
-        _controller.play();
-      }).catchError((_) {
-        if (mounted) setState(() => _hasError = true);
-      });
+    _controller = widget.localFile != null
+        ? VideoPlayerController.file(widget.localFile!)
+        : VideoPlayerController.networkUrl(Uri.parse(widget.videoUrl!));
+    _controller.initialize().then((_) {
+      if (!mounted) return;
+      setState(() => _initialized = true);
+      _controller.play();
+    }).catchError((_) {
+      if (mounted) setState(() => _hasError = true);
+    });
     _controller.addListener(() {
       if (mounted) setState(() {});
     });
@@ -495,13 +712,6 @@ class FileBubbleCard extends ConsumerStatefulWidget {
 class _FileBubbleCardState extends ConsumerState<FileBubbleCard> {
   bool _isOpening = false;
 
-  String _formatBytes(int? bytes) {
-    if (bytes == null || bytes <= 0) return '';
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-
   Future<void> _openFile(String signedUrl, String fileName) async {
     if (_isOpening) return;
     setState(() => _isOpening = true);
@@ -597,7 +807,7 @@ class _FileBubbleCardState extends ConsumerState<FileBubbleCard> {
                     if (fileSize != null) ...[
                       const SizedBox(height: 2),
                       Text(
-                        '${_formatBytes(fileSize)} • Tap to open',
+                        '${_formatFileSize(fileSize)} • Tap to open',
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),

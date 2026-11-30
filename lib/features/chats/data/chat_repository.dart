@@ -22,10 +22,11 @@ class ChatRepository {
 
   static const String _bucketName = 'chat-media';
   static const int _signedUrlTtlSeconds = 3600;
-  static const int maxAttachmentBytes = 26214400; // 25 MB
+  static const int maxAttachmentBytes = 52428800; // 50 MB
 
   final SupabaseClient _client;
   final Map<String, _CachedSignedUrl> _signedUrlCache = {};
+  final Set<String> _acknowledgedMessageIds = {};
   final _random = Random.secure();
 
   Stream<List<ChatMessage>> watchCircleMessages(String circleId) {
@@ -114,7 +115,7 @@ class ChatRepository {
     });
   }
 
-  Future<void> sendMediaMessage({
+  Future<String> sendMediaMessage({
     required String circleId,
     required File file,
     required String attachmentType,
@@ -130,7 +131,7 @@ class ChatRepository {
 
     final fileSize = await file.length();
     if (fileSize > maxAttachmentBytes) {
-      throw ArgumentError('File exceeds the 25 MB limit.');
+      throw ArgumentError('File exceeds the 50 MB limit.');
     }
 
     final ext = _extractExtension(fileName, attachmentType);
@@ -159,6 +160,8 @@ class ChatRepository {
         'mime_type': ?mimeType,
       },
     );
+
+    return storagePath;
   }
 
   Future<void> uploadAndSendImage({
@@ -166,8 +169,8 @@ class ChatRepository {
     required File file,
     String? receiverId,
     String caption = '',
-  }) {
-    return sendMediaMessage(
+  }) async {
+    await sendMediaMessage(
       circleId: circleId,
       file: file,
       attachmentType: 'image',
@@ -242,6 +245,53 @@ class ChatRepository {
         .from('messages')
         .update({'is_read': true})
         .inFilter('id', messageIds);
+  }
+
+  /// Acknowledges local download of a video attachment and removes the temporary
+  /// cloud object from `chat-media` once all intended recipients have saved it.
+  Future<bool> acknowledgeAndCleanupMedia(ChatMessage message) async {
+    final userId = _client.auth.currentUser?.id;
+    final path = message.imageUrl?.trim() ?? '';
+    if (userId == null ||
+        message.attachmentType != 'video' ||
+        path.isEmpty ||
+        path.startsWith('http://') ||
+        path.startsWith('https://') ||
+        message.senderId == userId ||
+        message.mediaPurgedAt != null) {
+      return false;
+    }
+
+    if (_acknowledgedMessageIds.contains(message.id) &&
+        message.mediaDownloadedBy.contains(userId)) {
+      return false;
+    }
+
+    try {
+      final res = await _client.rpc(
+        'acknowledge_media_download',
+        params: {'p_message_id': message.id},
+      );
+      _acknowledgedMessageIds.add(message.id);
+
+      final rows = (res as List?) ?? const [];
+      if (rows.isEmpty) return false;
+      final row = Map<String, dynamic>.from(rows.first as Map);
+      final shouldPurge = row['should_purge'] == true;
+      final storagePath = (row['storage_path'] as String?)?.trim() ?? path;
+      if (!shouldPurge || storagePath.isEmpty) return false;
+
+      await _client.storage.from(_bucketName).remove([storagePath]);
+      _signedUrlCache.remove(storagePath);
+      await _client.rpc(
+        'mark_media_purged',
+        params: {'p_message_id': message.id},
+      );
+      return true;
+    } catch (_) {
+      // Fail gracefully if offline or before `whatsapp_media_relay.sql` is applied.
+      return false;
+    }
   }
 
   /// Deletes a message within the 5-minute RLS window and removes any
