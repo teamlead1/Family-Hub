@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
+import '../../../core/widgets/realtime_error_view.dart';
 import '../../../core/widgets/shimmer_box.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/list_item.dart';
@@ -125,8 +126,12 @@ class _ListsTabState extends ConsumerState<ListsTab> {
 
     return itemsAsync.when(
       loading: () => const ListsSkeletonView(),
-      error: (error, _) => Center(
-        child: Text('Error loading lists: $error'),
+      error: (error, _) => RealtimeErrorView(
+        error: error,
+        fallbackTitle: 'Could not load lists',
+        onReconnect: () async {
+          ref.invalidate(circleListItemsStreamProvider(widget.circle.id));
+        },
       ),
       data: (allItems) {
         final listNames = <String>{

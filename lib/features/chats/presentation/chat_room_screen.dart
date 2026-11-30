@@ -19,6 +19,7 @@ import '../../../core/notifications/notification_providers.dart';
 import '../../../core/security/recovery_pin_dialog.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
+import '../../../core/widgets/realtime_error_view.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../calls/presentation/call_screen.dart';
@@ -1271,8 +1272,20 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   skipLoadingOnReload: true,
                   loading: () =>
                       const Center(child: CircularProgressIndicator()),
-                  error: (error, _) => Center(
-                    child: Text('Error loading messages: $error'),
+                  error: (error, _) => RealtimeErrorView(
+                    error: error,
+                    fallbackTitle: 'Could not load messages',
+                    onReconnect: () async {
+                      ref.invalidate(
+                        circleMessagesStreamProvider(widget.circle.id),
+                      );
+                      ref.invalidate(
+                        circleKeysStreamProvider(widget.circle.id),
+                      );
+                      ref.invalidate(
+                        decryptedCircleMessagesProvider(widget.circle.id),
+                      );
+                    },
                   ),
                   data: (allMessages) {
                     final streamed =

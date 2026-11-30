@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'core/notifications/notification_providers.dart';
 import 'core/security/app_lock_overlay.dart';
 import 'core/security/app_lock_service.dart';
 import 'core/security/e2ee_service.dart';
+import 'core/supabase/realtime_session_sync.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_providers.dart';
 import 'features/auth/presentation/auth_providers.dart';
@@ -29,12 +31,26 @@ class FamilyHubApp extends ConsumerStatefulWidget {
 
 class _FamilyHubAppState extends ConsumerState<FamilyHubApp>
     with WidgetsBindingObserver {
+  StreamSubscription<AuthState>? _authSub;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _authSub =
+        Supabase.instance.client.auth.onAuthStateChange.listen((data) {
+      final event = data.event;
+      final token = data.session?.accessToken;
+      if ((event == AuthChangeEvent.tokenRefreshed ||
+              event == AuthChangeEvent.signedIn) &&
+          token != null &&
+          token.isNotEmpty) {
+        unawaited(_onAuthTokenUpdated(token));
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(RealtimeSessionSync.refreshSessionAndSyncRealtime());
       unawaited(ref.read(pendingShareProvider.notifier).initialize());
       final lockState = ref.read(appLockProvider);
       final user = ref.read(currentUserProvider);
@@ -45,6 +61,20 @@ class _FamilyHubAppState extends ConsumerState<FamilyHubApp>
     });
   }
 
+  Future<void> _onAuthTokenUpdated(String accessToken) async {
+    await RealtimeSessionSync.syncRealtimeToken(accessToken);
+    if (!mounted) return;
+    RealtimeSessionSync.invalidateErroredStreams(ref);
+  }
+
+  Future<void> _handleAppResumed() async {
+    await RealtimeSessionSync.refreshSessionAndSyncRealtime();
+    if (!mounted) return;
+    ref.read(presenceServiceProvider).handleLifecycleChange(AppLifecycleState.resumed);
+    ref.read(offlineOutboxServiceProvider).handleLifecycleChange(AppLifecycleState.resumed);
+    RealtimeSessionSync.invalidateErroredStreams(ref);
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final user = ref.read(currentUserProvider);
@@ -53,12 +83,17 @@ class _FamilyHubAppState extends ConsumerState<FamilyHubApp>
           state,
           shouldEnforceLock: user != null && !isCallOpen,
         );
-    ref.read(presenceServiceProvider).handleLifecycleChange(state);
-    ref.read(offlineOutboxServiceProvider).handleLifecycleChange(state);
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_handleAppResumed());
+    } else {
+      ref.read(presenceServiceProvider).handleLifecycleChange(state);
+      ref.read(offlineOutboxServiceProvider).handleLifecycleChange(state);
+    }
   }
 
   @override
   void dispose() {
+    _authSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

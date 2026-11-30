@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
+import '../../../core/widgets/realtime_error_view.dart';
 import '../../../core/widgets/shimmer_box.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/pinned_note.dart';
@@ -178,19 +179,12 @@ class _BoardTabState extends ConsumerState<BoardTab> {
           Expanded(
             child: notesAsync.when(
               loading: () => const BoardSkeletonView(),
-              error: (error, _) => Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('Failed to load board: $error'),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: () =>
-                          ref.invalidate(pinnedNotesProvider(widget.circle.id)),
-                      child: const Text('Retry'),
-                    ),
-                  ],
-                ),
+              error: (error, _) => RealtimeErrorView(
+                error: error,
+                fallbackTitle: 'Could not load board',
+                onReconnect: () async {
+                  ref.invalidate(pinnedNotesProvider(widget.circle.id));
+                },
               ),
               data: (notes) {
                 final filtered = _selectedCategory == 'All'

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/cache/local_cache_service.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/security/e2ee_service.dart';
+import '../../../core/supabase/realtime_session_sync.dart';
 import '../../../core/supabase/supabase_providers.dart';
 import '../../circle/presentation/circle_providers.dart';
 import '../data/chat_repository.dart';
@@ -127,15 +128,23 @@ final circleMessagesStreamProvider =
     yield cached;
   }
 
-  try {
-    await for (final fresh
-        in ref.watch(chatRepositoryProvider).watchCircleMessages(circleId)) {
-      await cache.saveMessages(circleId, fresh);
-      yield fresh;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      await for (final fresh
+          in ref.watch(chatRepositoryProvider).watchCircleMessages(circleId)) {
+        await cache.saveMessages(circleId, fresh);
+        yield fresh;
+      }
+      return;
+    } catch (e) {
+      if (attempt == 0 && isJwtOrRealtimeAuthError(e)) {
+        await RealtimeSessionSync.refreshSessionAndSyncRealtime(force: true);
+        continue;
+      }
+      if (cached.isEmpty && !isOfflineError(e)) rethrow;
+      if (cached.isEmpty) rethrow;
+      return;
     }
-  } catch (e) {
-    if (cached.isEmpty && !isOfflineError(e)) rethrow;
-    if (cached.isEmpty) rethrow;
   }
 });
 
@@ -158,15 +167,23 @@ final circleReactionsProvider =
     yield _groupReactions(cached);
   }
 
-  try {
-    await for (final fresh
-        in ref.watch(chatRepositoryProvider).watchCircleReactions(circleId)) {
-      await cache.saveReactions(circleId, fresh);
-      yield _groupReactions(fresh);
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      await for (final fresh
+          in ref.watch(chatRepositoryProvider).watchCircleReactions(circleId)) {
+        await cache.saveReactions(circleId, fresh);
+        yield _groupReactions(fresh);
+      }
+      return;
+    } catch (e) {
+      if (attempt == 0 && isJwtOrRealtimeAuthError(e)) {
+        await RealtimeSessionSync.refreshSessionAndSyncRealtime(force: true);
+        continue;
+      }
+      if (cached.isEmpty && !isOfflineError(e)) rethrow;
+      if (cached.isEmpty) rethrow;
+      return;
     }
-  } catch (e) {
-    if (cached.isEmpty && !isOfflineError(e)) rethrow;
-    if (cached.isEmpty) rethrow;
   }
 });
 

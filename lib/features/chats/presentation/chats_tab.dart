@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../../core/navigation/app_page_route.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
+import '../../../core/widgets/realtime_error_view.dart';
 import '../../../core/widgets/shimmer_box.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
@@ -37,22 +38,15 @@ class ChatsTab extends ConsumerWidget {
 
     return membersAsync.when(
       loading: () => const ChatsSkeletonView(),
-      error: (error, _) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Failed to load members: $error'),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () =>
-                    ref.invalidate(circleMembersProvider(circle.id)),
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
+      error: (error, _) => RealtimeErrorView(
+        error: error,
+        fallbackTitle: 'Could not load chats',
+        onReconnect: () async {
+          ref.invalidate(circleMembersProvider(liveCircle.id));
+          ref.invalidate(circleMessagesStreamProvider(liveCircle.id));
+          ref.invalidate(circleKeysStreamProvider(liveCircle.id));
+          ref.invalidate(decryptedCircleMessagesProvider(liveCircle.id));
+        },
       ),
       data: (members) {
         final otherMembers =

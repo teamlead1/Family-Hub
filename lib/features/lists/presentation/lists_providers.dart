@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/cache/local_cache_service.dart';
 import '../../../core/network/connectivity_providers.dart';
+import '../../../core/supabase/realtime_session_sync.dart';
 import '../../../core/supabase/supabase_providers.dart';
 import '../data/lists_repository.dart';
 import '../domain/list_item.dart';
@@ -38,14 +39,22 @@ final circleListItemsStreamProvider =
     yield cached;
   }
 
-  try {
-    await for (final fresh
-        in ref.watch(listsRepositoryProvider).watchListItems(circleId)) {
-      await cache.saveListItems(circleId, fresh);
-      yield fresh;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      await for (final fresh
+          in ref.watch(listsRepositoryProvider).watchListItems(circleId)) {
+        await cache.saveListItems(circleId, fresh);
+        yield fresh;
+      }
+      return;
+    } catch (e) {
+      if (attempt == 0 && isJwtOrRealtimeAuthError(e)) {
+        await RealtimeSessionSync.refreshSessionAndSyncRealtime(force: true);
+        continue;
+      }
+      if (cached.isEmpty && !isOfflineError(e)) rethrow;
+      if (cached.isEmpty) rethrow;
+      return;
     }
-  } catch (e) {
-    if (cached.isEmpty && !isOfflineError(e)) rethrow;
-    if (cached.isEmpty) rethrow;
   }
 });
