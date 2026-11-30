@@ -24,8 +24,10 @@ import '../../calls/presentation/call_providers.dart';
 import '../../calls/presentation/incoming_call_screen.dart';
 import '../../chats/data/offline_outbox_service.dart';
 import '../../chats/data/presence_service.dart';
+import '../../chats/data/share_intent_service.dart';
 import '../../chats/presentation/chat_room_screen.dart';
 import '../../chats/presentation/chats_tab.dart';
+import '../../chats/presentation/share_target_sheet.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_members_screen.dart';
 import '../../circle/presentation/circle_providers.dart';
@@ -46,6 +48,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   int _currentIndex = 0;
   final Set<String> _handledIncomingCallIds = {};
   bool _isPinDialogOpen = false;
+  bool _isShareSheetOpen = false;
   String? _promptedPinForKey;
 
   @override
@@ -58,8 +61,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       await callKit.checkColdStartActiveCall();
       if (mounted) {
         unawaited(_checkForAppUpdate());
-        unawaited(_initE2eeAndSync());
         unawaited(_syncCirclePresence());
+        await _initE2eeAndSync();
+        unawaited(_maybeHandlePendingShare());
       }
     });
   }
@@ -159,6 +163,32 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
     } finally {
       _isPinDialogOpen = false;
+      unawaited(_maybeHandlePendingShare());
+    }
+  }
+
+  Future<void> _maybeHandlePendingShare() async {
+    if (!mounted || _isShareSheetOpen || _isPinDialogOpen) return;
+    if (ref.read(appLockProvider).isLocked ||
+        ref.read(isCallScreenOpenProvider)) {
+      return;
+    }
+    final payload = ref.read(pendingShareProvider);
+    if (payload == null || payload.isEmpty) return;
+
+    _isShareSheetOpen = true;
+    try {
+      final sheetContext =
+          ref.read(rootNavigatorKeyProvider).currentContext ?? context;
+      if (!sheetContext.mounted) return;
+      await showShareTargetSheet(
+        sheetContext,
+        ref,
+        circle: widget.circle,
+        payload: payload,
+      );
+    } finally {
+      _isShareSheetOpen = false;
     }
   }
 
@@ -182,6 +212,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         await cache.clearAll();
         await ref.read(presenceServiceProvider).leaveCircle();
         await ref.read(offlineOutboxServiceProvider).clearAll();
+        ref.read(pendingShareProvider.notifier).clear();
         ref.read(e2eeServiceProvider).resetInMemorySession();
       },
     );
@@ -430,6 +461,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               ref.read(e2eeStateProvider),
             ),
           );
+          unawaited(_maybeHandlePendingShare());
+        });
+      }
+    });
+
+    ref.listen<SharedPayload?>(pendingShareProvider, (_, next) {
+      if (next != null && !next.isEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_maybeHandlePendingShare());
         });
       }
     });

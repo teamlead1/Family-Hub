@@ -14,6 +14,7 @@ import 'features/auth/presentation/auth_screen.dart';
 import 'features/calls/presentation/call_providers.dart';
 import 'features/chats/data/offline_outbox_service.dart';
 import 'features/chats/data/presence_service.dart';
+import 'features/chats/data/share_intent_service.dart';
 import 'features/circle/presentation/circle_onboarding_screen.dart';
 import 'features/circle/presentation/circle_providers.dart';
 import 'features/home/presentation/home_shell.dart';
@@ -34,6 +35,7 @@ class _FamilyHubAppState extends ConsumerState<FamilyHubApp>
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(ref.read(pendingShareProvider.notifier).initialize());
       final lockState = ref.read(appLockProvider);
       final user = ref.read(currentUserProvider);
       final isCallOpen = ref.read(isCallScreenOpenProvider);
