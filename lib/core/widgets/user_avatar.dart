@@ -14,6 +14,8 @@ class UserAvatar extends StatelessWidget {
     this.seed,
     this.radius = 20,
     this.enableViewer = true,
+    this.showOnlineIndicator = false,
+    this.isOnline = false,
     this.onTap,
   });
 
@@ -22,6 +24,8 @@ class UserAvatar extends StatelessWidget {
   final String? seed;
   final double radius;
   final bool enableViewer;
+  final bool showOnlineIndicator;
+  final bool isOnline;
   final VoidCallback? onTap;
 
   static const List<Color> _lightPalette = [
@@ -95,12 +99,39 @@ class UserAvatar extends StatelessWidget {
       );
     }
 
+    Widget badgedAvatar = avatar;
+    if (showOnlineIndicator && isOnline) {
+      final dotSize = (radius * 0.56).clamp(9.0, 14.0);
+      badgedAvatar = Stack(
+        clipBehavior: Clip.none,
+        children: [
+          avatar,
+          Positioned(
+            right: -1,
+            bottom: -1,
+            child: Container(
+              width: dotSize,
+              height: dotSize,
+              decoration: BoxDecoration(
+                color: const Color(0xFF22C55E),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: theme.colorScheme.surface,
+                  width: 2,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     if (onTap != null) {
-      return GestureDetector(onTap: onTap, child: avatar);
+      return GestureDetector(onTap: onTap, child: badgedAvatar);
     }
 
     if (!enableViewer) {
-      return avatar;
+      return badgedAvatar;
     }
 
     return GestureDetector(
@@ -110,7 +141,7 @@ class UserAvatar extends StatelessWidget {
         avatarUrl: avatarUrl,
         seed: seed,
       ),
-      child: avatar,
+      child: badgedAvatar,
     );
   }
 

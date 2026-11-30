@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/network/connectivity_providers.dart';
 import '../../../core/security/e2ee_service.dart';
 
 import '../domain/chat_message.dart';
 import '../domain/message_reaction.dart';
+import 'offline_outbox_service.dart';
 
 class _CachedSignedUrl {
   const _CachedSignedUrl({required this.url, required this.expiresAt});
@@ -20,7 +24,7 @@ class _CachedSignedUrl {
 /// Handles real-time messaging, reactions, rich media uploads, signed URLs,
 /// read receipts, and 5-minute message deletion.
 class ChatRepository {
-  ChatRepository(this._client, [this._e2ee]);
+  ChatRepository(this._client, [this._e2ee, this._outbox]);
 
   static const String _bucketName = 'chat-media';
   static const int _signedUrlTtlSeconds = 3600;
@@ -28,6 +32,7 @@ class ChatRepository {
 
   final SupabaseClient _client;
   final E2eeService? _e2ee;
+  final OfflineOutboxService? _outbox;
   final Map<String, _CachedSignedUrl> _signedUrlCache = {};
   final Map<String, Future<String>> _inFlightSignedUrls = {};
   final Set<String> _acknowledgedMessageIds = {};
@@ -87,13 +92,19 @@ class ChatRepository {
     );
   }
 
-  Future<void> sendMessage({
+  /// Sends a message or queues plain text into [OfflineOutboxService] when
+  /// offline/disconnected. Returns `true` if uploaded immediately or `false` if
+  /// queued for automatic background delivery.
+  Future<bool> sendMessage({
     required String circleId,
     required String content,
     String? receiverId,
     String? imageUrl,
     String attachmentType = 'text',
     Map<String, dynamic>? attachmentMeta,
+    String? replyToId,
+    bool enqueueIfOffline = true,
+    DateTime? createdAt,
   }) async {
     final senderId = _client.auth.currentUser?.id;
     if (senderId == null) {
@@ -104,41 +115,77 @@ class ChatRepository {
     if (trimmed.isEmpty &&
         (imageUrl == null || imageUrl.isEmpty) &&
         attachmentType == 'text') {
-      return;
+      return true;
     }
 
-    var outgoingContent = trimmed;
-    var isEncrypted = false;
-    String? encryptionNonce;
-    var keyVersion = 1;
+    final canEnqueueText = enqueueIfOffline &&
+        _outbox != null &&
+        attachmentType == 'text' &&
+        (imageUrl == null || imageUrl.isEmpty);
 
-    if (_e2ee != null && trimmed.isNotEmpty) {
-      final encrypted = await _e2ee.encryptOutgoingText(
-        circleId: circleId,
-        plaintext: trimmed,
-        receiverId: receiverId,
-      );
-      if (encrypted != null) {
-        outgoingContent = encrypted.ciphertextBase64;
-        isEncrypted = true;
-        encryptionNonce = encrypted.nonceBase64;
-        keyVersion = encrypted.keyVersion;
+    if (canEnqueueText) {
+      final connectivity = await Connectivity().checkConnectivity();
+      if (!hasNetworkConnection(connectivity)) {
+        await _outbox.enqueue(
+          circleId: circleId,
+          senderId: senderId,
+          dmPeerId: receiverId,
+          text: trimmed,
+          replyToId: replyToId,
+          createdAt: createdAt,
+        );
+        return false;
       }
     }
 
-    await _client.from('messages').insert({
-      'circle_id': circleId,
-      'sender_id': senderId,
-      'receiver_id': receiverId,
-      'content': outgoingContent,
-      'image_url': imageUrl,
-      'attachment_type': attachmentType,
-      'attachment_meta': attachmentMeta,
-      'is_read': false,
-      'is_encrypted': isEncrypted,
-      'encryption_nonce': ?encryptionNonce,
-      'key_version': keyVersion,
-    });
+    try {
+      var outgoingContent = trimmed;
+      var isEncrypted = false;
+      String? encryptionNonce;
+      var keyVersion = 1;
+
+      if (_e2ee != null && trimmed.isNotEmpty) {
+        final encrypted = await _e2ee.encryptOutgoingText(
+          circleId: circleId,
+          plaintext: trimmed,
+          receiverId: receiverId,
+        );
+        if (encrypted != null) {
+          outgoingContent = encrypted.ciphertextBase64;
+          isEncrypted = true;
+          encryptionNonce = encrypted.nonceBase64;
+          keyVersion = encrypted.keyVersion;
+        }
+      }
+
+      await _client.from('messages').insert({
+        'circle_id': circleId,
+        'sender_id': senderId,
+        'receiver_id': receiverId,
+        'content': outgoingContent,
+        'image_url': imageUrl,
+        'attachment_type': attachmentType,
+        'attachment_meta': attachmentMeta,
+        'is_read': false,
+        'is_encrypted': isEncrypted,
+        'encryption_nonce': ?encryptionNonce,
+        'key_version': keyVersion,
+      }).timeout(const Duration(seconds: 15));
+      return true;
+    } catch (e) {
+      if (canEnqueueText && isOfflineError(e)) {
+        await _outbox.enqueue(
+          circleId: circleId,
+          senderId: senderId,
+          dmPeerId: receiverId,
+          text: trimmed,
+          replyToId: replyToId,
+          createdAt: createdAt,
+        );
+        return false;
+      }
+      rethrow;
+    }
   }
 
   Future<String> sendMediaMessage({

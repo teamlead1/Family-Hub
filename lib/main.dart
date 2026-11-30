@@ -9,6 +9,7 @@ import 'app.dart';
 import 'core/cache/local_cache_service.dart';
 import 'core/config/env.dart';
 import 'core/notifications/notification_service.dart';
+import 'features/chats/data/offline_outbox_service.dart';
 
 Future<void> main() async {
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
@@ -18,6 +19,7 @@ Future<void> main() async {
     await dotenv.load(fileName: '.env');
     await Hive.initFlutter();
     await Hive.openBox<dynamic>(LocalCacheService.boxName);
+    await Hive.openBox<dynamic>(OfflineOutboxService.boxName);
     await NotificationService.initializeFirebase();
 
     await Supabase.initialize(

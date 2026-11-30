@@ -7,6 +7,7 @@ import '../../../core/supabase/supabase_providers.dart';
 import '../../circle/presentation/circle_providers.dart';
 import '../data/chat_repository.dart';
 import '../data/local_media_service.dart';
+import '../data/offline_outbox_service.dart';
 import '../domain/chat_message.dart';
 import '../domain/message_reaction.dart';
 
@@ -87,6 +88,7 @@ final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   return ChatRepository(
     ref.watch(supabaseClientProvider),
     ref.watch(e2eeServiceProvider),
+    ref.watch(offlineOutboxServiceProvider),
   );
 });
 

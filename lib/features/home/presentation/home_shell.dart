@@ -22,6 +22,8 @@ import '../../calls/domain/call_session.dart';
 import '../../calls/data/callkit_service.dart';
 import '../../calls/presentation/call_providers.dart';
 import '../../calls/presentation/incoming_call_screen.dart';
+import '../../chats/data/offline_outbox_service.dart';
+import '../../chats/data/presence_service.dart';
 import '../../chats/presentation/chat_room_screen.dart';
 import '../../chats/presentation/chats_tab.dart';
 import '../../circle/domain/circle.dart';
@@ -56,6 +58,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (mounted) {
         unawaited(_checkForAppUpdate());
         unawaited(_initE2eeAndSync());
+        unawaited(_syncCirclePresence());
       }
     });
   }
@@ -65,7 +68,19 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.circle.id != widget.circle.id) {
       unawaited(_syncCircleKeys());
+      unawaited(_syncCirclePresence());
     }
+  }
+
+  Future<void> _syncCirclePresence() async {
+    final userId = ref.read(currentUserProvider)?.id;
+    if (userId == null) return;
+    final profile = ref.read(currentProfileProvider).valueOrNull;
+    await ref.read(presenceServiceProvider).syncCirclePresence(
+          circleId: widget.circle.id,
+          userId: userId,
+          displayName: profile?.displayName ?? 'Family Member',
+        );
   }
 
   Future<void> _initE2eeAndSync() async {
@@ -164,6 +179,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       beforeSignOut: () async {
         await notificationService.clearTokenForCurrentUser();
         await cache.clearAll();
+        await ref.read(presenceServiceProvider).leaveCircle();
+        await ref.read(offlineOutboxServiceProvider).clearAll();
         ref.read(e2eeServiceProvider).resetInMemorySession();
       },
     );
@@ -394,6 +411,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (loaded != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           unawaited(_initE2eeAndSync());
+          unawaited(_syncCirclePresence());
         });
       }
     });

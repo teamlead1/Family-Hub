@@ -123,6 +123,8 @@ class E2eeService {
   E2eeState _state = const E2eeState();
 
   SimpleKeyPair? _identityKeyPair;
+  Future<E2eeState>? _initInFlight;
+  String? _initInFlightUserId;
   final Map<String, SecretKey> _dmKeyCache = {};
   final Map<String, SecretKey> _circleKeyCache = {};
   final Map<String, String> _memberPublicKeyCache = {};
@@ -230,6 +232,25 @@ class E2eeService {
       }
       return _state;
     }
+
+    if (_initInFlight != null && _initInFlightUserId == profile.id) {
+      return _initInFlight!;
+    }
+
+    final future = _initializeForProfileImpl(profile);
+    _initInFlight = future;
+    _initInFlightUserId = profile.id;
+    try {
+      return await future;
+    } finally {
+      if (_initInFlight == future) {
+        _initInFlight = null;
+        _initInFlightUserId = null;
+      }
+    }
+  }
+
+  Future<E2eeState> _initializeForProfileImpl(Profile profile) async {
 
     _dmKeyCache.clear();
     _circleKeyCache.clear();
@@ -705,6 +726,21 @@ class E2eeService {
         });
   }
 
+  Future<void> _tryRecoverIdentityBeforeSend() async {
+    final userId = _client.auth.currentUser?.id;
+    if (userId == null) return;
+    try {
+      final row = await _client
+          .from('profiles')
+          .select()
+          .eq('id', userId)
+          .maybeSingle();
+      if (row != null) {
+        await initializeForProfile(Profile.fromMap(row));
+      }
+    } catch (_) {}
+  }
+
   /// Encrypts [plaintext] for either a 1-on-1 DM or Family Room group chat.
   /// Returns `null` only if encryption keys are unavailable (e.g. legacy peer
   /// without a `public_key`). Throws if local key needs PIN restore first.
@@ -714,6 +750,10 @@ class E2eeService {
     String? receiverId,
   }) async {
     if (plaintext.isEmpty) return null;
+
+    if (_identityKeyPair == null && _state.status == E2eeStatus.uninitialized) {
+      await _tryRecoverIdentityBeforeSend();
+    }
 
     if (_state.status == E2eeStatus.needsPinRestore) {
       throw StateError(

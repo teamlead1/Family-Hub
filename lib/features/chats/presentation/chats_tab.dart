@@ -11,6 +11,7 @@ import '../../auth/presentation/auth_providers.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/add_from_contacts_screen.dart';
 import '../../circle/presentation/circle_providers.dart';
+import '../data/presence_service.dart';
 import '../domain/chat_message.dart';
 import 'chat_providers.dart';
 import 'chat_room_screen.dart';
@@ -27,6 +28,7 @@ class ChatsTab extends ConsumerWidget {
     final scheme = theme.colorScheme;
     final currentUserId = ref.watch(currentUserProvider)?.id;
     final membersAsync = ref.watch(circleMembersProvider(circle.id));
+    final presence = ref.watch(circlePresenceProvider(circle.id));
     final messages =
         ref.watch(decryptedCircleMessagesProvider(circle.id)).valueOrNull ??
             const <ChatMessage>[];
@@ -60,6 +62,16 @@ class ChatsTab extends ConsumerWidget {
         final roomUnread = roomMessages
             .where((m) => !m.isRead && m.senderId != currentUserId)
             .length;
+        final roomTyping = presence.typingInRoom(
+          presenceRoomKey(circleId: circle.id),
+          excludeUserId: currentUserId,
+        );
+        final roomSubtitle = roomTyping.isNotEmpty
+            ? (roomTyping.length == 1
+                ? '${roomTyping.first.displayName} is typing...'
+                : '${roomTyping.length} people are typing...')
+            : (_messagePreview(roomLast) ??
+                'Group chat for everyone in ${circle.name}');
 
         return RefreshIndicator(
           onRefresh: () async {
@@ -73,8 +85,7 @@ class ChatsTab extends ConsumerWidget {
                 child: PressableScale(
                   child: _FamilyRoomHeroCard(
                     circleName: circle.name,
-                    subtitle: _messagePreview(roomLast) ??
-                        'Group chat for everyone in ${circle.name}',
+                    subtitle: roomSubtitle,
                     timestamp: roomLast?.createdAt,
                     unreadCount: roomUnread,
                     onTap: () => Navigator.of(context).push(
@@ -143,6 +154,19 @@ class ChatsTab extends ConsumerWidget {
                   final displayName = member.profile.displayName.isNotEmpty
                       ? member.profile.displayName
                       : 'Family Member';
+                  final isMemberOnline = presence.isUserOnline(member.userId);
+                  final dmTyping = presence.typingInRoom(
+                    presenceRoomKey(
+                      circleId: circle.id,
+                      peerUserId: member.userId,
+                      currentUserId: currentUserId,
+                    ),
+                    excludeUserId: currentUserId,
+                  );
+                  final dmSubtitle = dmTyping.isNotEmpty
+                      ? 'Typing...'
+                      : (_messagePreview(lastDm) ??
+                          'Start a private conversation');
 
                   return StaggeredFadeSlide(
                     index: index + 1,
@@ -152,8 +176,7 @@ class ChatsTab extends ConsumerWidget {
                         child: Card(
                           child: _ChatListTile(
                             title: displayName,
-                            subtitle: _messagePreview(lastDm) ??
-                                'Start a private conversation',
+                            subtitle: dmSubtitle,
                             timestamp: lastDm?.createdAt,
                             unreadCount: unreadDm,
                             leading: UserAvatar(
@@ -161,6 +184,8 @@ class ChatsTab extends ConsumerWidget {
                               avatarUrl: member.profile.avatarUrl,
                               seed: member.userId,
                               radius: 22,
+                              showOnlineIndicator: true,
+                              isOnline: isMemberOnline,
                             ),
                             onTap: () => Navigator.of(context).push(
                               AppPageRoute<void>(

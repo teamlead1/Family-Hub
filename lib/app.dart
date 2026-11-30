@@ -12,6 +12,8 @@ import 'core/theme/theme_providers.dart';
 import 'features/auth/presentation/auth_providers.dart';
 import 'features/auth/presentation/auth_screen.dart';
 import 'features/calls/presentation/call_providers.dart';
+import 'features/chats/data/offline_outbox_service.dart';
+import 'features/chats/data/presence_service.dart';
 import 'features/circle/presentation/circle_onboarding_screen.dart';
 import 'features/circle/presentation/circle_providers.dart';
 import 'features/home/presentation/home_shell.dart';
@@ -49,6 +51,8 @@ class _FamilyHubAppState extends ConsumerState<FamilyHubApp>
           state,
           shouldEnforceLock: user != null && !isCallOpen,
         );
+    ref.read(presenceServiceProvider).handleLifecycleChange(state);
+    ref.read(offlineOutboxServiceProvider).handleLifecycleChange(state);
   }
 
   @override
@@ -95,6 +99,8 @@ class _RootGate extends ConsumerWidget {
     ref.listen(currentUserProvider, (prev, next) {
       if (next == null) {
         ref.read(e2eeServiceProvider).resetInMemorySession();
+        unawaited(ref.read(presenceServiceProvider).leaveCircle());
+        unawaited(ref.read(offlineOutboxServiceProvider).clearAll());
       }
     });
 
@@ -102,6 +108,12 @@ class _RootGate extends ConsumerWidget {
     if (user == null) {
       return const AuthScreen();
     }
+
+    // Ensure background connectivity flush listener is active while signed in.
+    final outbox = ref.read(offlineOutboxServiceProvider);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(outbox.flushPending());
+    });
 
     // Sync FCM token & E2EE identity keys once per signed-in user.
     ref.read(notificationServiceProvider).syncForSignedInUser(user.id);

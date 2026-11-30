@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
@@ -22,6 +23,8 @@ import '../../auth/presentation/auth_providers.dart';
 import '../../calls/presentation/call_screen.dart';
 import '../../circle/domain/circle.dart';
 import '../../circle/presentation/circle_providers.dart';
+import '../data/offline_outbox_service.dart';
+import '../data/presence_service.dart';
 import '../domain/chat_message.dart';
 import '../domain/message_reaction.dart';
 import 'chat_providers.dart';
@@ -59,23 +62,43 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   bool _showScrollToBottom = false;
   late final StateController<String?> _activeRoomController;
   late final String _roomKey;
+  late final String _presenceRoomKey;
+  late final PresenceService _presenceService;
 
   @override
   void initState() {
     super.initState();
+    final currentUserId = ref.read(currentUserProvider)?.id;
     _roomKey = '${widget.circle.id}:${widget.peerUserId ?? 'room'}';
+    _presenceRoomKey = presenceRoomKey(
+      circleId: widget.circle.id,
+      peerUserId: widget.peerUserId,
+      currentUserId: currentUserId,
+    );
     _activeRoomController = ref.read(activeChatRoomKeyProvider.notifier);
+    _presenceService = ref.read(presenceServiceProvider);
     _messageController.addListener(_onTextChanged);
     _scrollController.addListener(_onScrollChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _activeRoomController.state = _roomKey;
+      if (!mounted) return;
+      _activeRoomController.state = _roomKey;
+      if (currentUserId != null &&
+          _presenceService.state.circleId != widget.circle.id) {
+        final profile = ref.read(currentProfileProvider).valueOrNull;
+        unawaited(
+          _presenceService.syncCirclePresence(
+            circleId: widget.circle.id,
+            userId: currentUserId,
+            displayName: profile?.displayName ?? 'Family Member',
+          ),
+        );
       }
     });
   }
 
   @override
   void dispose() {
+    _presenceService.clearTyping(_presenceRoomKey);
     if (_activeRoomController.state == _roomKey) {
       _activeRoomController.state = null;
     }
@@ -90,6 +113,11 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final hasText = _messageController.text.trim().isNotEmpty;
     if (hasText != _hasText) {
       setState(() => _hasText = hasText);
+    }
+    if (hasText) {
+      _presenceService.setTyping(_presenceRoomKey);
+    } else {
+      _presenceService.clearTyping(_presenceRoomKey);
     }
   }
 
@@ -144,6 +172,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     if (text.isEmpty || _isUploadingAttachment || currentUserId == null) return;
 
     HapticFeedback.lightImpact();
+    _presenceService.clearTyping(_presenceRoomKey);
     _messageController.clear();
 
     final tempId = 'pending_${DateTime.now().microsecondsSinceEpoch}';
@@ -173,6 +202,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             circleId: widget.circle.id,
             content: pendingMsg.content,
             receiverId: widget.peerUserId,
+            createdAt: pendingMsg.createdAt,
           );
       notifier.remove(pendingMsg.id);
     } on StateError catch (e) {
@@ -629,8 +659,59 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     required bool isMe,
     required List<MessageReaction> reactions,
     required String? currentUserId,
+    OutboxMessage? outboxItem,
   }) async {
     if (message.id.startsWith('pending_')) return;
+    if (outboxItem != null) {
+      if (!outboxItem.isFailed) return;
+      HapticFeedback.mediumImpact();
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheetContext) {
+          final scheme = Theme.of(sheetContext).colorScheme;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    leading: Icon(Icons.refresh_rounded, color: scheme.primary),
+                    title: const Text('Retry Sending'),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(
+                        ref
+                            .read(offlineOutboxServiceProvider)
+                            .retryMessage(outboxItem.localId),
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading:
+                        Icon(Icons.delete_outline_rounded, color: scheme.error),
+                    title: Text(
+                      'Delete Queued Message',
+                      style: TextStyle(color: scheme.error),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(
+                        ref
+                            .read(offlineOutboxServiceProvider)
+                            .remove(outboxItem.localId),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+      return;
+    }
 
     HapticFeedback.mediumImpact();
     final myEmoji = reactions
@@ -878,6 +959,31 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final optimisticReactions =
         ref.watch(optimisticReactionsProvider(widget.circle.id));
     final isGroupChat = widget.peerUserId == null;
+    final isOnline =
+        ref.watch(isOnlineProvider.select((v) => v.valueOrNull ?? true));
+    final presence = ref.watch(circlePresenceProvider(widget.circle.id));
+    final typingMembers = ref.watch(
+      roomTypingProvider(
+        (circleId: widget.circle.id, roomKey: _presenceRoomKey),
+      ),
+    );
+    final outboxItems = ref.watch(
+      roomOutboxMessagesProvider(
+        (circleId: widget.circle.id, peerUserId: widget.peerUserId),
+      ),
+    );
+    final isPeerOnline = !isGroupChat &&
+        widget.peerUserId != null &&
+        presence.isUserOnline(widget.peerUserId!);
+    final otherOnlineCount = presence.members.keys
+        .where((uid) => uid != currentUserId)
+        .length;
+
+    final typingSummary = typingMembers.isEmpty
+        ? null
+        : (typingMembers.length == 1
+            ? '${typingMembers.first.displayName} is typing...'
+            : '${typingMembers.length} people are typing...');
 
     return Scaffold(
       appBar: AppBar(
@@ -885,12 +991,64 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(widget.title),
-            Text(
-              isGroupChat ? widget.circle.name : 'Direct Message',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+            if (typingSummary != null)
+              Text(
+                typingSummary,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              )
+            else if (!isGroupChat && isPeerOnline)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF22C55E),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Online',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: const Color(0xFF16A34A),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              )
+            else if (isGroupChat && otherOnlineCount > 0)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF22C55E),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    '${widget.circle.name} · $otherOnlineCount online',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              )
+            else
+              Text(
+                isGroupChat ? widget.circle.name : 'Direct Message',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
-            ),
           ],
         ),
         actions: isGroupChat || widget.peerUserId == null
@@ -916,6 +1074,40 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       ),
       body: Column(
         children: [
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            child: isOnline
+                ? const SizedBox.shrink()
+                : Material(
+                    color: scheme.surfaceContainerHighest,
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.cloud_off_rounded,
+                            size: 15,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Offline — messages will send automatically',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+          ),
           if (_isUploadingAttachment) ...[
             if (_attachmentStatusLabel != null)
               Container(
@@ -965,12 +1157,32 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                       return !alreadyArrived;
                     }).toList();
 
+                    final visibleOutbox = outboxItems.where((o) {
+                      final alreadyArrived = streamed.any(
+                        (s) =>
+                            s.senderId == o.senderId &&
+                            s.content == o.text &&
+                            s.createdAt.difference(o.createdAt).abs() <
+                                const Duration(seconds: 20),
+                      );
+                      return !alreadyArrived;
+                    }).toList(growable: false);
+
+                    final outboxById = {
+                      for (final o in visibleOutbox) 'outbox_${o.localId}': o,
+                    };
+
                     final pendingById = {
                       for (final p in roomPending) p.message.id: p,
                     };
+                    final queuedMessages = [
+                      ...visibleOutbox.map((o) => o.toChatMessage()),
+                      ...roomPending.map((p) => p.message),
+                    ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
                     final combined = [
                       ...streamed,
-                      ...roomPending.map((p) => p.message),
+                      ...queuedMessages,
                     ];
 
                     if (combined.isEmpty) {
@@ -1019,6 +1231,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                           currentUserId,
                         );
                         final pendingItem = pendingById[msg.id];
+                        final outboxItem = outboxById[msg.id];
+                        final bubblePending =
+                            (pendingItem != null && !pendingItem.isFailed) ||
+                                (outboxItem != null && !outboxItem.isFailed);
+                        final bubbleFailed = (pendingItem?.isFailed ?? false) ||
+                            (outboxItem?.isFailed ?? false);
 
                         return _AnimatedMessageEntry(
                           key: ValueKey(msg.id),
@@ -1035,18 +1253,36 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                   isMe: isMe,
                                   reactions: msgReactions,
                                   currentUserId: currentUserId,
+                                  outboxItem: outboxItem,
                                 ),
                                 child: RepaintBoundary(
                                   child: _MessageBubble(
                                     message: msg,
                                     isMe: isMe,
-                                    isPending: pendingItem != null &&
-                                        !pendingItem.isFailed,
-                                    isFailed: pendingItem?.isFailed ?? false,
-                                    onRetry: pendingItem != null
-                                        ? () =>
-                                            _retryPendingMessage(pendingItem)
-                                        : null,
+                                    isPending: bubblePending,
+                                    isFailed: bubbleFailed,
+                                    onRetry: outboxItem != null
+                                        ? () => ref
+                                            .read(offlineOutboxServiceProvider)
+                                            .retryMessage(outboxItem.localId)
+                                        : (pendingItem != null
+                                            ? () => _retryPendingMessage(
+                                                  pendingItem,
+                                                )
+                                            : null),
+                                    onDeleteFailed: outboxItem != null
+                                        ? () => ref
+                                            .read(offlineOutboxServiceProvider)
+                                            .remove(outboxItem.localId)
+                                        : (pendingItem != null
+                                            ? () => ref
+                                                .read(
+                                                  optimisticMessagesProvider(
+                                                    widget.circle.id,
+                                                  ).notifier,
+                                                )
+                                                .remove(pendingItem.message.id)
+                                            : null),
                                     showGroupIdentity: isGroupChat,
                                     senderName: senderName,
                                     senderSeed: msg.senderId,
@@ -1094,6 +1330,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
               ],
             ),
           ),
+          _TypingIndicatorBar(typingMembers: typingMembers),
           SafeArea(
             top: false,
             child: Padding(
@@ -1287,6 +1524,7 @@ class _MessageBubble extends StatelessWidget {
     required this.currentUserId,
     required this.onTapReactions,
     this.onRetry,
+    this.onDeleteFailed,
     this.senderAvatarUrl,
   });
 
@@ -1295,6 +1533,7 @@ class _MessageBubble extends StatelessWidget {
   final bool isPending;
   final bool isFailed;
   final VoidCallback? onRetry;
+  final VoidCallback? onDeleteFailed;
   final bool showGroupIdentity;
   final String senderName;
   final String senderSeed;
@@ -1451,21 +1690,47 @@ class _MessageBubble extends StatelessWidget {
             ],
           ),
         ),
-        if (isFailed && onRetry != null)
-          TextButton.icon(
-            onPressed: onRetry,
-            icon: Icon(Icons.refresh_rounded, size: 16, color: scheme.error),
-            label: Text(
-              'Tap to Retry',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.error,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
+        if (isFailed && (onRetry != null || onDeleteFailed != null))
+          Wrap(
+            spacing: 4,
+            children: [
+              if (onRetry != null)
+                TextButton.icon(
+                  onPressed: onRetry,
+                  icon: Icon(Icons.refresh_rounded, size: 16, color: scheme.error),
+                  label: Text(
+                    'Tap to retry',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.error,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                ),
+              if (onDeleteFailed != null)
+                TextButton.icon(
+                  onPressed: onDeleteFailed,
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    size: 16,
+                    color: scheme.error,
+                  ),
+                  label: Text(
+                    'Delete',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                ),
+            ],
           ),
         ReactionPillsRow(
           reactions: reactions,
@@ -1642,6 +1907,113 @@ class _FullScreenImageViewer extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _TypingIndicatorBar extends StatefulWidget {
+  const _TypingIndicatorBar({required this.typingMembers});
+
+  final List<PresenceMember> typingMembers;
+
+  @override
+  State<_TypingIndicatorBar> createState() => _TypingIndicatorBarState();
+}
+
+class _TypingIndicatorBarState extends State<_TypingIndicatorBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.typingMembers.isNotEmpty) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _TypingIndicatorBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.typingMembers.isNotEmpty && !_controller.isAnimating) {
+      _controller.repeat();
+    } else if (widget.typingMembers.isEmpty && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final members = widget.typingMembers;
+    final label = members.isEmpty
+        ? ''
+        : (members.length == 1
+            ? '${members.first.displayName} is typing...'
+            : '${members.length} people are typing...');
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      child: members.isEmpty
+          ? const SizedBox.shrink()
+          : Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 2),
+              child: Row(
+                children: [
+                  AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, _) {
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: List.generate(3, (i) {
+                          final phase = (_controller.value * 2 * math.pi) -
+                              (i * math.pi / 2.2);
+                          final offsetY = -2.5 * math.sin(phase).clamp(0.0, 1.0);
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 3),
+                            child: Transform.translate(
+                              offset: Offset(0, offsetY),
+                              child: Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: scheme.primary,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }
