@@ -152,7 +152,12 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  const supabase = createClient(supabaseUrl, serviceRoleKey);
+  const supabase = createClient(supabaseUrl, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
 
   // 1. Fetch sender display name
   const { data: senderProfile, error: senderErr } = await supabase
