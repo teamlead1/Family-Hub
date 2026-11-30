@@ -196,6 +196,7 @@ class ChatRepository {
     String? mimeType,
     String? receiverId,
     String caption = '',
+    Map<String, dynamic>? extraMeta,
   }) async {
     final senderId = _client.auth.currentUser?.id;
     if (senderId == null) {
@@ -231,10 +232,35 @@ class ChatRepository {
         'file_name': fileName,
         'file_size': fileSize,
         'mime_type': ?mimeType,
+        ...?extraMeta,
       },
     );
 
     return storagePath;
+  }
+
+  /// Uploads a compressed AAC/M4A voice note to private storage and inserts
+  /// an `audio` message with duration and waveform amplitude metadata.
+  Future<String> sendVoiceNote({
+    required String circleId,
+    required File file,
+    required int durationMs,
+    required List<double> amplitudes,
+    String? receiverId,
+  }) {
+    return sendMediaMessage(
+      circleId: circleId,
+      file: file,
+      attachmentType: 'audio',
+      fileName: 'voice_note_${DateTime.now().millisecondsSinceEpoch}.m4a',
+      mimeType: 'audio/mp4',
+      receiverId: receiverId,
+      extraMeta: {
+        'voice_note': true,
+        'duration_ms': durationMs,
+        'amplitudes': amplitudes,
+      },
+    );
   }
 
   Future<void> uploadAndSendImage({
@@ -424,7 +450,7 @@ class ChatRepository {
       case 'video':
         return 'video/mp4';
       case 'audio':
-        return 'audio/mpeg';
+        return ext == 'm4a' ? 'audio/mp4' : 'audio/mpeg';
       default:
         return ext == 'pdf' ? 'application/pdf' : 'application/octet-stream';
     }

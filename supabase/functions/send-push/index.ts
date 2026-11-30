@@ -7,6 +7,8 @@ interface MessageRecord {
   receiver_id: string | null;
   content: string;
   image_url: string | null;
+  attachment_type?: string | null;
+  attachment_meta?: Record<string, unknown> | null;
   is_encrypted?: boolean;
 }
 
@@ -105,10 +107,25 @@ function buildBodyPreview(record: MessageRecord): string {
   if (text.length > 0) {
     return text.length > 140 ? `${text.slice(0, 137)}...` : text;
   }
-  if (record.image_url) {
-    return "Sent a photo";
+  switch (record.attachment_type) {
+    case "audio":
+      return "🎤 Voice note";
+    case "video":
+      return "🎥 Sent a video";
+    case "file":
+      return "📄 Sent a file";
+    case "location":
+      return "📍 Shared a location";
+    case "contact":
+      return "👤 Shared a contact";
+    case "image":
+      return "📷 Sent a photo";
+    default:
+      if (record.image_url) {
+        return "Sent a photo";
+      }
+      return "New message";
   }
-  return "New message";
 }
 
 function isStaleTokenError(errorBody: unknown): boolean {

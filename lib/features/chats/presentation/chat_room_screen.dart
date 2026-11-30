@@ -12,6 +12,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
 
 import '../../../core/navigation/app_page_route.dart';
 import '../../../core/network/connectivity_providers.dart';
@@ -36,6 +39,7 @@ import '../domain/message_reaction.dart';
 import 'chat_providers.dart';
 import 'widgets/link_preview_card.dart';
 import 'widgets/rich_message_widgets.dart';
+import 'widgets/voice_note_bubble.dart';
 
 /// Real-time chat room for either Family Room (`peerUserId == null`) or 1-on-1 DM.
 class ChatRoomScreen extends ConsumerStatefulWidget {
@@ -44,11 +48,15 @@ class ChatRoomScreen extends ConsumerStatefulWidget {
     required this.circle,
     required this.title,
     this.peerUserId,
+    this.initialSearchQuery,
+    this.initialTargetMessageId,
   });
 
   final Circle circle;
   final String title;
   final String? peerUserId;
+  final String? initialSearchQuery;
+  final String? initialTargetMessageId;
 
   @override
   ConsumerState<ChatRoomScreen> createState() => _ChatRoomScreenState();
@@ -59,14 +67,35 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   static const _reactionEmojis = ['❤️', '😂', '👍', '😮', '🙏'];
 
   final _messageController = TextEditingController();
+  final _searchController = TextEditingController();
   final _scrollController = ScrollController();
   final _imagePicker = ImagePicker();
+  final AudioRecorder _voiceRecorder = AudioRecorder();
   final Set<String> _markedIds = {};
+  final GlobalKey _activeMatchKey = GlobalKey();
+  final List<double> _recordedAmplitudes = [];
+
   bool _isUploadingAttachment = false;
   double? _attachmentProgress;
   String? _attachmentStatusLabel;
   bool _hasText = false;
   bool _showScrollToBottom = false;
+
+  bool _isSearchOpen = false;
+  String _searchQuery = '';
+  int _activeMatchIndex = 0;
+  String? _pendingJumpMessageId;
+  String? _lastAutoScrolledMatchId;
+
+  bool _isRecording = false;
+  bool _isHoldRecording = false;
+  bool _slideCancelArmed = false;
+  DateTime? _recordingStartedAt;
+  Duration _recordingElapsed = Duration.zero;
+  String? _recordingFilePath;
+  Timer? _recordingTimer;
+  StreamSubscription<Amplitude>? _amplitudeSub;
+
   late final StateController<String?> _activeRoomController;
   late final String _roomKey;
   late final String _presenceRoomKey;
@@ -84,7 +113,17 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
     _activeRoomController = ref.read(activeChatRoomKeyProvider.notifier);
     _presenceService = ref.read(presenceServiceProvider);
+
+    final initQuery = widget.initialSearchQuery?.trim() ?? '';
+    if (initQuery.isNotEmpty) {
+      _isSearchOpen = true;
+      _searchQuery = initQuery;
+      _searchController.text = initQuery;
+      _pendingJumpMessageId = widget.initialTargetMessageId;
+    }
+
     _messageController.addListener(_onTextChanged);
+    _searchController.addListener(_onSearchChanged);
     _scrollController.addListener(_onScrollChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -105,15 +144,352 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
 
   @override
   void dispose() {
+    _recordingTimer?.cancel();
+    _amplitudeSub?.cancel();
+    unawaited(_voiceRecorder.dispose());
+    if (_recordingFilePath != null) {
+      unawaited(_deleteTempAudioFile(_recordingFilePath!));
+    }
     _presenceService.clearTyping(_presenceRoomKey);
     if (_activeRoomController.state == _roomKey) {
       _activeRoomController.state = null;
     }
     _messageController.removeListener(_onTextChanged);
+    _searchController.removeListener(_onSearchChanged);
     _scrollController.removeListener(_onScrollChanged);
     _messageController.dispose();
+    _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged() {
+    final next = _searchController.text.trim();
+    if (next == _searchQuery) return;
+    setState(() {
+      _searchQuery = next;
+      _activeMatchIndex = -1;
+      _pendingJumpMessageId = null;
+      _lastAutoScrolledMatchId = null;
+    });
+  }
+
+  void _toggleSearch() {
+    setState(() {
+      _isSearchOpen = !_isSearchOpen;
+      if (!_isSearchOpen) {
+        _searchController.clear();
+        _searchQuery = '';
+        _activeMatchIndex = 0;
+        _pendingJumpMessageId = null;
+        _lastAutoScrolledMatchId = null;
+      }
+    });
+  }
+
+  Future<void> _deleteTempAudioFile(String path) async {
+    try {
+      final f = File(path);
+      if (await f.exists()) {
+        await f.delete();
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _ensureMicPermission({required bool isHoldGesture}) async {
+    var status = await Permission.microphone.status;
+    if (!status.isGranted) {
+      status = await Permission.microphone.request();
+      if (!mounted) return false;
+      if (!status.isGranted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Microphone permission is required to record voice notes.',
+            ),
+            action: status.isPermanentlyDenied
+                ? SnackBarAction(
+                    label: 'Settings',
+                    onPressed: () => openAppSettings(),
+                  )
+                : null,
+          ),
+        );
+        return false;
+      }
+      if (isHoldGesture) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Microphone enabled — tap or hold Mic to record your voice note.',
+            ),
+          ),
+        );
+        return false;
+      }
+    }
+    return _voiceRecorder.hasPermission();
+  }
+
+  Future<void> _startVoiceRecording({required bool isHoldMode}) async {
+    if (_isRecording || _isUploadingAttachment) return;
+
+    final allowed = await _ensureMicPermission(isHoldGesture: isHoldMode);
+    if (!allowed || !mounted) return;
+
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final path =
+          '${tempDir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+
+      await _voiceRecorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 64000,
+          sampleRate: 44100,
+          numChannels: 1,
+        ),
+        path: path,
+      );
+
+      if (!mounted) {
+        await _voiceRecorder.cancel();
+        await _deleteTempAudioFile(path);
+        return;
+      }
+
+      HapticFeedback.mediumImpact();
+      _recordedAmplitudes.clear();
+      _recordingStartedAt = DateTime.now();
+
+      _recordingTimer?.cancel();
+      _recordingTimer = Timer.periodic(
+        const Duration(milliseconds: 200),
+        (_) {
+          if (!mounted || !_isRecording || _recordingStartedAt == null) return;
+          setState(() {
+            _recordingElapsed =
+                DateTime.now().difference(_recordingStartedAt!);
+          });
+        },
+      );
+
+      _amplitudeSub?.cancel();
+      _amplitudeSub = _voiceRecorder
+          .onAmplitudeChanged(const Duration(milliseconds: 90))
+          .listen((amp) {
+        if (!mounted || !_isRecording) return;
+        final normalized = ((amp.current + 50.0) / 50.0).clamp(0.12, 1.0);
+        setState(() {
+          _recordedAmplitudes.add(normalized);
+        });
+      });
+
+      setState(() {
+        _isRecording = true;
+        _isHoldRecording = isHoldMode;
+        _slideCancelArmed = false;
+        _recordingElapsed = Duration.zero;
+        _recordingFilePath = path;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not start voice recording: $e')),
+      );
+    }
+  }
+
+  Future<void> _cancelVoiceRecording() async {
+    if (!_isRecording) return;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    await _amplitudeSub?.cancel();
+    _amplitudeSub = null;
+
+    final path = _recordingFilePath;
+    setState(() {
+      _isRecording = false;
+      _isHoldRecording = false;
+      _slideCancelArmed = false;
+      _recordingElapsed = Duration.zero;
+      _recordingStartedAt = null;
+      _recordingFilePath = null;
+    });
+
+    HapticFeedback.lightImpact();
+    try {
+      await _voiceRecorder.cancel();
+    } catch (_) {}
+    if (path != null) {
+      await _deleteTempAudioFile(path);
+    }
+  }
+
+  List<double> _downsampleAmplitudes(List<double> raw) {
+    if (raw.isEmpty) return const [];
+    const targetCount = 24;
+    if (raw.length <= targetCount) {
+      return raw.map((e) => double.parse(e.toStringAsFixed(2))).toList();
+    }
+    final step = raw.length / targetCount;
+    return List<double>.generate(targetCount, (i) {
+      final start = (i * step).floor();
+      final end = math.min(raw.length, ((i + 1) * step).ceil());
+      var maxVal = 0.12;
+      for (var j = start; j < end; j++) {
+        if (raw[j] > maxVal) maxVal = raw[j];
+      }
+      return double.parse(maxVal.toStringAsFixed(2));
+    });
+  }
+
+  Future<void> _finishAndSendVoiceRecording() async {
+    if (!_isRecording) return;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    await _amplitudeSub?.cancel();
+    _amplitudeSub = null;
+
+    final startedAt = _recordingStartedAt;
+    final elapsed = startedAt != null
+        ? DateTime.now().difference(startedAt)
+        : _recordingElapsed;
+    final fallbackPath = _recordingFilePath;
+    final rawAmps = List<double>.from(_recordedAmplitudes);
+
+    setState(() {
+      _isRecording = false;
+      _isHoldRecording = false;
+      _slideCancelArmed = false;
+      _recordingElapsed = Duration.zero;
+      _recordingStartedAt = null;
+      _recordingFilePath = null;
+    });
+
+    String? recordedPath;
+    try {
+      recordedPath = await _voiceRecorder.stop();
+    } catch (_) {}
+    recordedPath ??= fallbackPath;
+
+    if (recordedPath == null) return;
+    final audioFile = File(recordedPath);
+
+    if (elapsed < const Duration(milliseconds: 600) ||
+        !await audioFile.exists() ||
+        await audioFile.length() == 0) {
+      await _deleteTempAudioFile(recordedPath);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Recording too short — tap or hold Mic to record.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    HapticFeedback.lightImpact();
+    setState(() {
+      _isUploadingAttachment = true;
+      _attachmentProgress = null;
+      _attachmentStatusLabel = 'Sending voice note...';
+    });
+
+    try {
+      await ref.read(chatRepositoryProvider).sendVoiceNote(
+            circleId: widget.circle.id,
+            file: audioFile,
+            durationMs: elapsed.inMilliseconds,
+            amplitudes: _downsampleAmplitudes(rawAmps),
+            receiverId: widget.peerUserId,
+          );
+      _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Could not send voice note',
+      );
+    } finally {
+      await _deleteTempAudioFile(recordedPath);
+      if (mounted) {
+        setState(() {
+          _isUploadingAttachment = false;
+          _attachmentProgress = null;
+          _attachmentStatusLabel = null;
+        });
+      }
+    }
+  }
+
+  List<int> _computeMatchIndices(List<ChatMessage> combined, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    final indices = <int>[];
+    for (var i = 0; i < combined.length; i++) {
+      final msg = combined[i];
+      final textMatch = msg.content.toLowerCase().contains(q);
+      final fileMatch =
+          ((msg.attachmentMeta?['file_name'] as String?) ?? '')
+              .toLowerCase()
+              .contains(q);
+      if (textMatch || fileMatch) {
+        indices.add(i);
+      }
+    }
+    return indices;
+  }
+
+  void _stepMatch(int delta, List<int> matches, List<ChatMessage> combined) {
+    if (matches.isEmpty) return;
+    HapticFeedback.selectionClick();
+    final current =
+        (_activeMatchIndex < 0 || _activeMatchIndex >= matches.length)
+            ? matches.length - 1
+            : _activeMatchIndex;
+    final next = (current + delta) % matches.length;
+    setState(() {
+      _activeMatchIndex = next < 0 ? next + matches.length : next;
+      _lastAutoScrolledMatchId = null;
+    });
+    _scrollToMatchedIndex(matches[_activeMatchIndex], combined.length);
+  }
+
+  void _scrollToMatchedIndex(int itemIndex, int totalCount) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final activeCtx = _activeMatchKey.currentContext;
+      if (activeCtx != null) {
+        Scrollable.ensureVisible(
+          activeCtx,
+          alignment: 0.4,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+        return;
+      }
+
+      if (totalCount <= 1) return;
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      final estimated = (itemIndex / (totalCount - 1)) * maxExtent;
+      _scrollController.jumpTo(estimated.clamp(0.0, maxExtent));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final ctxAfterJump = _activeMatchKey.currentContext;
+        if (ctxAfterJump != null) {
+          Scrollable.ensureVisible(
+            ctxAfterJump,
+            alignment: 0.4,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      });
+    });
   }
 
   void _onTextChanged() {
@@ -1000,10 +1376,147 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             ? '${typingMembers.first.displayName} is typing...'
             : '${typingMembers.length} people are typing...');
 
+    final streamedForSearch = _filterMessages(
+      messagesAsync.valueOrNull ?? const <ChatMessage>[],
+      currentUserId,
+    );
+    final outboxForSearch = outboxItems
+        .where(
+          (o) => !streamedForSearch.any(
+            (s) =>
+                s.senderId == o.senderId &&
+                s.content == o.text &&
+                s.createdAt.difference(o.createdAt).abs() <
+                    const Duration(seconds: 20),
+          ),
+        )
+        .map((o) => o.toChatMessage());
+    final pendingForSearch = pendingList
+        .where((p) {
+          final matchesRoom = widget.peerUserId == null
+              ? p.message.receiverId == null
+              : p.message.receiverId == widget.peerUserId;
+          if (!matchesRoom) return false;
+          return !streamedForSearch.any(
+            (s) =>
+                s.senderId == p.message.senderId &&
+                s.content == p.message.content &&
+                s.createdAt.difference(p.message.createdAt).abs() <
+                    const Duration(seconds: 10),
+          );
+        })
+        .map((p) => p.message);
+    final searchableMessages = [
+      ...streamedForSearch,
+      ...([...outboxForSearch, ...pendingForSearch]
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt))),
+    ];
+    final searchMatches = _isSearchOpen
+        ? _computeMatchIndices(searchableMessages, _searchQuery)
+        : const <int>[];
+
+    var resolvedMatchIdx = -1;
+    String? activeMatchMessageId;
+    if (_isSearchOpen && searchMatches.isNotEmpty) {
+      if (_pendingJumpMessageId != null) {
+        final targetPos = searchMatches.indexWhere(
+          (idx) => searchableMessages[idx].id == _pendingJumpMessageId,
+        );
+        if (targetPos != -1) {
+          resolvedMatchIdx = targetPos;
+        }
+      }
+      if (resolvedMatchIdx == -1) {
+        resolvedMatchIdx = (_activeMatchIndex < 0 ||
+                _activeMatchIndex >= searchMatches.length)
+            ? searchMatches.length - 1
+            : _activeMatchIndex;
+      }
+      activeMatchMessageId =
+          searchableMessages[searchMatches[resolvedMatchIdx]].id;
+      if (_lastAutoScrolledMatchId != activeMatchMessageId ||
+          _activeMatchIndex != resolvedMatchIdx) {
+        final targetListIndex = searchMatches[resolvedMatchIdx];
+        final targetMatchIdx = resolvedMatchIdx;
+        final totalLen = searchableMessages.length;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_activeMatchIndex != targetMatchIdx ||
+              _pendingJumpMessageId != null) {
+            setState(() {
+              _activeMatchIndex = targetMatchIdx;
+              _pendingJumpMessageId = null;
+            });
+          }
+          _lastAutoScrolledMatchId = activeMatchMessageId;
+          _scrollToMatchedIndex(targetListIndex, totalLen);
+        });
+      }
+    }
+
     return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: isGroupChat
+      appBar: _isSearchOpen
+          ? AppBar(
+              leading: IconButton(
+                tooltip: 'Close search',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: _toggleSearch,
+              ),
+              titleSpacing: 0,
+              title: TextField(
+                controller: _searchController,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'Search messages...',
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Clear',
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          onPressed: _searchController.clear,
+                        )
+                      : null,
+                ),
+              ),
+              actions: [
+                if (_searchQuery.isNotEmpty)
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        searchMatches.isEmpty
+                            ? '0'
+                            : '${resolvedMatchIdx + 1} of ${searchMatches.length}',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Older match',
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                  onPressed: searchMatches.isEmpty
+                      ? null
+                      : () => _stepMatch(-1, searchMatches, searchableMessages),
+                ),
+                IconButton(
+                  tooltip: 'Newer match',
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                  onPressed: searchMatches.isEmpty
+                      ? null
+                      : () => _stepMatch(1, searchMatches, searchableMessages),
+                ),
+              ],
+            )
+          : AppBar(
+              titleSpacing: 0,
+              title: isGroupChat
             ? InkWell(
                 borderRadius: BorderRadius.circular(12),
                 onTap: () => Navigator.of(context).push(
@@ -1191,26 +1704,31 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   ),
                 ),
               ),
-        actions: isGroupChat || widget.peerUserId == null
-            ? null
-            : [
-                IconButton(
-                  tooltip: 'Audio Call',
-                  icon: const Icon(Icons.call_rounded),
-                  onPressed: () => _startCall(
-                    callType: 'audio',
-                    peerAvatarUrl: memberMap[widget.peerUserId!]?.profile.avatarUrl,
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Video Call',
-                  icon: const Icon(Icons.videocam_rounded),
-                  onPressed: () => _startCall(
-                    callType: 'video',
-                    peerAvatarUrl: memberMap[widget.peerUserId!]?.profile.avatarUrl,
-                  ),
-                ),
-              ],
+        actions: [
+          IconButton(
+            tooltip: 'Search messages',
+            icon: const Icon(Icons.search_rounded),
+            onPressed: _toggleSearch,
+          ),
+          if (!isGroupChat && widget.peerUserId != null) ...[
+            IconButton(
+              tooltip: 'Audio Call',
+              icon: const Icon(Icons.call_rounded),
+              onPressed: () => _startCall(
+                callType: 'audio',
+                peerAvatarUrl: memberMap[widget.peerUserId!]?.profile.avatarUrl,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Video Call',
+              icon: const Icon(Icons.videocam_rounded),
+              onPressed: () => _startCall(
+                callType: 'video',
+                peerAvatarUrl: memberMap[widget.peerUserId!]?.profile.avatarUrl,
+              ),
+            ),
+          ],
+        ],
       ),
       body: Column(
         children: [
@@ -1390,9 +1908,14 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                         final bubbleFailed = (pendingItem?.isFailed ?? false) ||
                             (outboxItem?.isFailed ?? false);
 
+                        final isActiveSearchMatch =
+                            _isSearchOpen && msg.id == activeMatchMessageId;
+
                         return _AnimatedMessageEntry(
                           key: ValueKey(msg.id),
-                          child: Column(
+                          child: Container(
+                            key: isActiveSearchMatch ? _activeMatchKey : null,
+                            child: Column(
                             children: [
                               if (showDateDivider)
                                 _DateDividerPill(
@@ -1413,6 +1936,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                     isMe: isMe,
                                     isPending: bubblePending,
                                     isFailed: bubbleFailed,
+                                    highlightQuery:
+                                        _isSearchOpen ? _searchQuery : null,
+                                    isActiveSearchMatch: isActiveSearchMatch,
                                     onRetry: outboxItem != null
                                         ? () => ref
                                             .read(offlineOutboxServiceProvider)
@@ -1466,6 +1992,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                               ),
                             ],
                           ),
+                          ),
                         );
                       },
                     );
@@ -1501,68 +2028,132 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: 'Attach',
-                      onPressed: _isUploadingAttachment
-                          ? null
-                          : _showAttachmentGridSheet,
-                      icon: Icon(
-                        Icons.add_circle_outline_rounded,
-                        color: scheme.onSurfaceVariant,
+              child: _isRecording
+                  ? _VoiceRecordingBar(
+                      elapsed: _recordingElapsed,
+                      amplitudes: _recordedAmplitudes,
+                      isHoldMode: _isHoldRecording,
+                      slideCancelArmed: _slideCancelArmed,
+                      onCancel: _cancelVoiceRecording,
+                      onSend: _finishAndSendVoiceRecording,
+                    )
+                  : Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
                       ),
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: _messageController,
-                        textCapitalization: TextCapitalization.sentences,
-                        minLines: 1,
-                        maxLines: 4,
-                        onSubmitted: (_) => _send(),
-                        decoration: const InputDecoration(
-                          hintText: 'Message...',
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 10,
-                          ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.4),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 4),
-                    AnimatedScale(
-                      scale: _hasText ? 1.0 : 0.9,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutBack,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 180),
-                        child: IconButton.filled(
-                          key: ValueKey(_hasText),
-                          onPressed:
-                              (_isUploadingAttachment || !_hasText) ? null : _send,
-                          style: IconButton.styleFrom(
-                            shape: const CircleBorder(),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: 'Attach',
+                            onPressed: _isUploadingAttachment
+                                ? null
+                                : _showAttachmentGridSheet,
+                            icon: Icon(
+                              Icons.add_circle_outline_rounded,
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
-                          icon: const Icon(Icons.arrow_upward_rounded),
-                        ),
+                          Expanded(
+                            child: TextField(
+                              controller: _messageController,
+                              textCapitalization: TextCapitalization.sentences,
+                              minLines: 1,
+                              maxLines: 4,
+                              onSubmitted: (_) => _send(),
+                              decoration: const InputDecoration(
+                                hintText: 'Message...',
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 10,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          AnimatedScale(
+                            scale: _hasText ? 1.0 : 0.96,
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutBack,
+                            child: _hasText
+                                ? IconButton.filled(
+                                    key: const ValueKey('send_btn'),
+                                    onPressed: _isUploadingAttachment
+                                        ? null
+                                        : _send,
+                                    style: IconButton.styleFrom(
+                                      shape: const CircleBorder(),
+                                    ),
+                                    icon: const Icon(Icons.arrow_upward_rounded),
+                                  )
+                                : GestureDetector(
+                                    key: const ValueKey('mic_btn'),
+                                    onTap: _isUploadingAttachment
+                                        ? null
+                                        : () => _startVoiceRecording(
+                                              isHoldMode: false,
+                                            ),
+                                    onLongPressStart: _isUploadingAttachment
+                                        ? null
+                                        : (_) => _startVoiceRecording(
+                                              isHoldMode: true,
+                                            ),
+                                    onLongPressMoveUpdate: (details) {
+                                      if (!_isRecording || !_isHoldRecording) {
+                                        return;
+                                      }
+                                      final armed =
+                                          details.localOffsetFromOrigin.dx < -70;
+                                      if (armed != _slideCancelArmed) {
+                                        if (armed) {
+                                          HapticFeedback.selectionClick();
+                                        }
+                                        setState(
+                                          () => _slideCancelArmed = armed,
+                                        );
+                                      }
+                                    },
+                                    onLongPressEnd: (_) {
+                                      if (!_isRecording || !_isHoldRecording) {
+                                        return;
+                                      }
+                                      if (_slideCancelArmed) {
+                                        unawaited(_cancelVoiceRecording());
+                                      } else {
+                                        unawaited(
+                                          _finishAndSendVoiceRecording(),
+                                        );
+                                      }
+                                    },
+                                    child: IconButton.filledTonal(
+                                      tooltip:
+                                          'Tap or hold to record voice note',
+                                      onPressed: _isUploadingAttachment
+                                          ? null
+                                          : () => _startVoiceRecording(
+                                                isHoldMode: false,
+                                              ),
+                                      style: IconButton.styleFrom(
+                                        shape: const CircleBorder(),
+                                      ),
+                                      icon: const Icon(Icons.mic_rounded),
+                                    ),
+                                  ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
             ),
           ),
         ],
@@ -1693,6 +2284,8 @@ class _MessageBubble extends StatelessWidget {
     this.onDeleteFailed,
     this.onTapSender,
     this.senderAvatarUrl,
+    this.highlightQuery,
+    this.isActiveSearchMatch = false,
   });
 
   final ChatMessage message;
@@ -1702,6 +2295,8 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onDeleteFailed;
   final VoidCallback? onTapSender;
+  final String? highlightQuery;
+  final bool isActiveSearchMatch;
   final bool showGroupIdentity;
   final String senderName;
   final String senderSeed;
@@ -1715,6 +2310,9 @@ class _MessageBubble extends StatelessWidget {
       case 'video':
         return VideoBubbleCard(message: message);
       case 'audio':
+        if (message.attachmentMeta?['voice_note'] == true) {
+          return VoiceNoteBubble(message: message, isMe: isMe);
+        }
         return AudioBubblePlayer(message: message);
       case 'file':
         return FileBubbleCard(message: message);
@@ -1813,6 +2411,8 @@ class _MessageBubble extends StatelessWidget {
                   text: message.content,
                   style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
                   linkColor: scheme.primary,
+                  highlightQuery: highlightQuery,
+                  isActiveHighlight: isActiveSearchMatch,
                 ),
                 if (extractFirstUrl(message.content) case final firstUrl?)
                   LinkPreviewCard(url: firstUrl, isMe: isMe),
@@ -2200,11 +2800,15 @@ class _LinkifiedMessageText extends StatefulWidget {
     required this.text,
     required this.style,
     required this.linkColor,
+    this.highlightQuery,
+    this.isActiveHighlight = false,
   });
 
   final String text;
   final TextStyle? style;
   final Color linkColor;
+  final String? highlightQuery;
+  final bool isActiveHighlight;
 
   @override
   State<_LinkifiedMessageText> createState() => _LinkifiedMessageTextState();
@@ -2251,9 +2855,67 @@ class _LinkifiedMessageTextState extends State<_LinkifiedMessageText> {
     super.dispose();
   }
 
+  void _appendSegmentWithHighlight(
+    List<InlineSpan> spans,
+    String segment, {
+    required TextStyle? style,
+    GestureRecognizer? recognizer,
+    required String query,
+    required Color highlightBg,
+  }) {
+    if (query.isEmpty) {
+      spans.add(TextSpan(text: segment, style: style, recognizer: recognizer));
+      return;
+    }
+
+    final lowerSegment = segment.toLowerCase();
+    final lowerQuery = query.toLowerCase();
+    var cursor = 0;
+
+    while (cursor < segment.length) {
+      final idx = lowerSegment.indexOf(lowerQuery, cursor);
+      if (idx == -1) {
+        spans.add(
+          TextSpan(
+            text: segment.substring(cursor),
+            style: style,
+            recognizer: recognizer,
+          ),
+        );
+        break;
+      }
+      if (idx > cursor) {
+        spans.add(
+          TextSpan(
+            text: segment.substring(cursor, idx),
+            style: style,
+            recognizer: recognizer,
+          ),
+        );
+      }
+      final matchEnd = idx + lowerQuery.length;
+      spans.add(
+        TextSpan(
+          text: segment.substring(idx, matchEnd),
+          style: (style ?? const TextStyle()).copyWith(
+            backgroundColor: highlightBg,
+            fontWeight: FontWeight.w700,
+          ),
+          recognizer: recognizer,
+        ),
+      );
+      cursor = matchEnd;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_matches.isEmpty) {
+    final query = (widget.highlightQuery ?? '').trim();
+    final highlightBg = widget.isActiveHighlight
+        ? Colors.amber.withValues(alpha: 0.65)
+        : Colors.amber.withValues(alpha: 0.30);
+
+    if (_matches.isEmpty && query.isEmpty) {
       return Text(widget.text, style: widget.style);
     }
 
@@ -2263,37 +2925,200 @@ class _LinkifiedMessageTextState extends State<_LinkifiedMessageText> {
     for (var i = 0; i < _matches.length; i++) {
       final m = _matches[i];
       if (m.start > cursor) {
-        spans.add(
-          TextSpan(
-            text: widget.text.substring(cursor, m.start),
-            style: widget.style,
-          ),
+        _appendSegmentWithHighlight(
+          spans,
+          widget.text.substring(cursor, m.start),
+          style: widget.style,
+          query: query,
+          highlightBg: highlightBg,
         );
       }
-      spans.add(
-        TextSpan(
-          text: widget.text.substring(m.start, m.end),
-          style: (widget.style ?? const TextStyle()).copyWith(
-            color: widget.linkColor,
-            decoration: TextDecoration.underline,
-            decorationColor: widget.linkColor,
-            fontWeight: FontWeight.w500,
-          ),
-          recognizer: _recognizers[i],
+      _appendSegmentWithHighlight(
+        spans,
+        widget.text.substring(m.start, m.end),
+        style: (widget.style ?? const TextStyle()).copyWith(
+          color: widget.linkColor,
+          decoration: TextDecoration.underline,
+          decorationColor: widget.linkColor,
+          fontWeight: FontWeight.w500,
         ),
+        recognizer: _recognizers[i],
+        query: query,
+        highlightBg: highlightBg,
       );
       cursor = m.end;
     }
 
     if (cursor < widget.text.length) {
-      spans.add(
-        TextSpan(
-          text: widget.text.substring(cursor),
-          style: widget.style,
-        ),
+      _appendSegmentWithHighlight(
+        spans,
+        widget.text.substring(cursor),
+        style: widget.style,
+        query: query,
+        highlightBg: highlightBg,
       );
     }
 
     return Text.rich(TextSpan(children: spans));
+  }
+}
+
+class _VoiceRecordingBar extends StatefulWidget {
+  const _VoiceRecordingBar({
+    required this.elapsed,
+    required this.amplitudes,
+    required this.isHoldMode,
+    required this.slideCancelArmed,
+    required this.onCancel,
+    required this.onSend,
+  });
+
+  final Duration elapsed;
+  final List<double> amplitudes;
+  final bool isHoldMode;
+  final bool slideCancelArmed;
+  final VoidCallback onCancel;
+  final VoidCallback onSend;
+
+  @override
+  State<_VoiceRecordingBar> createState() => _VoiceRecordingBarState();
+}
+
+class _VoiceRecordingBarState extends State<_VoiceRecordingBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 700),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  String _formatElapsed(Duration d) {
+    final mins = d.inMinutes;
+    final secs = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final visibleAmps = widget.amplitudes.length > 18
+        ? widget.amplitudes.sublist(widget.amplitudes.length - 18)
+        : widget.amplitudes;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: widget.slideCancelArmed
+            ? scheme.errorContainer.withValues(alpha: 0.7)
+            : scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(
+          color: widget.slideCancelArmed
+              ? scheme.error
+              : scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Row(
+        children: [
+          if (!widget.isHoldMode)
+            IconButton(
+              tooltip: 'Discard recording',
+              onPressed: widget.onCancel,
+              icon: Icon(Icons.delete_outline_rounded, color: scheme.error),
+            )
+          else
+            const SizedBox(width: 8),
+          FadeTransition(
+            opacity: Tween<double>(begin: 0.35, end: 1.0).animate(_pulse),
+            child: Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: scheme.error,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            _formatElapsed(widget.elapsed),
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: widget.slideCancelArmed
+                ? Text(
+                    'Release to cancel',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.error,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 26,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: List.generate(18, (i) {
+                              final ampIdx = i - (18 - visibleAmps.length);
+                              final val = ampIdx >= 0 ? visibleAmps[ampIdx] : 0.14;
+                              return Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 1,
+                                  ),
+                                  child: Align(
+                                    alignment: Alignment.center,
+                                    child: Container(
+                                      height: 5 + (val * 19),
+                                      decoration: BoxDecoration(
+                                        color: scheme.primary,
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }),
+                          ),
+                        ),
+                      ),
+                      if (widget.isHoldMode) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          '< Slide left',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+          if (!widget.isHoldMode) ...[
+            const SizedBox(width: 6),
+            IconButton.filled(
+              tooltip: 'Send voice note',
+              onPressed: widget.onSend,
+              style: IconButton.styleFrom(shape: const CircleBorder()),
+              icon: const Icon(Icons.arrow_upward_rounded),
+            ),
+          ] else
+            const SizedBox(width: 8),
+        ],
+      ),
+    );
   }
 }
