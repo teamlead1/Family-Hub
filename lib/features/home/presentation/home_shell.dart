@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,8 @@ import '../../../core/cache/local_cache_service.dart';
 import '../../../core/navigation/app_page_route.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
+import '../../../core/update/app_update_service.dart';
+import '../../../core/update/update_dialog.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../auth/presentation/edit_profile_screen.dart';
@@ -43,7 +47,21 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       final callKit = ref.read(callKitServiceProvider);
       callKit.initialize();
       await callKit.checkColdStartActiveCall();
+      if (mounted) {
+        unawaited(_checkForAppUpdate());
+      }
     });
+  }
+
+  Future<void> _checkForAppUpdate() async {
+    if (AppUpdateService.hasCheckedThisSession) return;
+    AppUpdateService.hasCheckedThisSession = true;
+
+    final update = await ref.read(appUpdateServiceProvider).checkForUpdate();
+    if (!mounted || update == null) return;
+    if (ref.read(isCallScreenOpenProvider)) return;
+
+    await showUpdateAvailableDialog(context, info: update);
   }
 
   Future<void> _signOut() async {

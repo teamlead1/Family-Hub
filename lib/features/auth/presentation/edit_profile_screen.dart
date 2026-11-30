@@ -7,6 +7,8 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/theme/theme_providers.dart';
+import '../../../core/update/app_update_service.dart';
+import '../../../core/update/update_dialog.dart';
 import '../../../core/widgets/funny_avatars.dart';
 import '../../../core/widgets/user_avatar.dart';
 import '../../circle/presentation/circle_providers.dart';
@@ -31,6 +33,8 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   File? _pickedAvatar;
   String? _selectedPresetValue;
   bool _isSaving = false;
+  bool _isCheckingUpdate = false;
+  String? _appVersion;
 
   @override
   void initState() {
@@ -42,6 +46,47 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     if (initialAvatar != null &&
         initialAvatar.startsWith(FunnyAvatars.prefix)) {
       _selectedPresetValue = initialAvatar;
+    }
+    _loadAppVersion();
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final version =
+          await ref.read(appUpdateServiceProvider).getCurrentVersion();
+      if (mounted) setState(() => _appVersion = version);
+    } catch (_) {}
+  }
+
+  Future<void> _checkForUpdatesManually() async {
+    if (_isCheckingUpdate || _isSaving) return;
+    HapticFeedback.lightImpact();
+    setState(() => _isCheckingUpdate = true);
+
+    try {
+      final update = await ref
+          .read(appUpdateServiceProvider)
+          .checkForUpdate(throwOnError: true);
+      if (!mounted) return;
+
+      if (update != null) {
+        await showUpdateAvailableDialog(context, info: update);
+      } else {
+        final suffix = _appVersion != null ? ' (v$_appVersion)' : '';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Family Hub is up to date$suffix.')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showActionErrorSnackBar(
+        context,
+        e,
+        isOnline: ref.read(isOnlineProvider).valueOrNull ?? true,
+        fallbackPrefix: 'Could not check for updates',
+      );
+    } finally {
+      if (mounted) setState(() => _isCheckingUpdate = false);
     }
   }
 
@@ -345,6 +390,42 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         ),
                       ],
                     ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Card(
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 6,
+                    ),
+                    leading: CircleAvatar(
+                      backgroundColor: scheme.primaryContainer,
+                      child: Icon(
+                        Icons.system_update_rounded,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    title: const Text(
+                      'Check for Updates',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      _appVersion != null
+                          ? 'Installed version: v$_appVersion'
+                          : 'Check GitHub for newer releases',
+                    ),
+                    trailing: _isCheckingUpdate
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.chevron_right_rounded),
+                    onTap: (_isSaving || _isCheckingUpdate)
+                        ? null
+                        : _checkForUpdatesManually,
                   ),
                 ),
               ],
