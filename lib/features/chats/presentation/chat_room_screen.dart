@@ -14,6 +14,7 @@ import 'package:intl/intl.dart';
 import '../../../core/navigation/app_page_route.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
+import '../../../core/security/recovery_pin_dialog.dart';
 import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
 import '../../../core/widgets/user_avatar.dart';
@@ -174,6 +175,26 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             receiverId: widget.peerUserId,
           );
       notifier.remove(pendingMsg.id);
+    } on StateError catch (e) {
+      notifier.markFailed(pendingMsg.id);
+      if (mounted) {
+        final profile = ref.read(currentProfileProvider).valueOrNull;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.message),
+            action: (profile != null && e.message.contains('Recovery PIN'))
+                ? SnackBarAction(
+                    label: 'Unlock',
+                    onPressed: () {
+                      unawaited(
+                        showRestoreRecoveryPinDialog(context, ref, profile),
+                      );
+                    },
+                  )
+                : null,
+          ),
+        );
+      }
     } catch (_) {
       notifier.markFailed(pendingMsg.id);
     }
@@ -847,7 +868,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             const [];
     final memberMap = {for (final m in members) m.userId: m};
     final messagesAsync =
-        ref.watch(circleMessagesStreamProvider(widget.circle.id));
+        ref.watch(decryptedCircleMessagesProvider(widget.circle.id));
     final pendingList =
         ref.watch(optimisticMessagesProvider(widget.circle.id));
     final reactionsMap = ref.watch(
@@ -916,6 +937,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             child: Stack(
               children: [
                 messagesAsync.when(
+                  skipLoadingOnReload: true,
                   loading: () =>
                       const Center(child: CircularProgressIndicator()),
                   error: (error, _) => Center(
@@ -1385,6 +1407,14 @@ class _MessageBubble extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (message.isEncrypted) ...[
+                    Icon(
+                      Icons.lock_outline_rounded,
+                      size: 11,
+                      color: textColor.withValues(alpha: 0.62),
+                    ),
+                    const SizedBox(width: 3),
+                  ],
                   Text(
                     timeString,
                     style: theme.textTheme.labelSmall?.copyWith(

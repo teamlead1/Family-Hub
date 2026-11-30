@@ -7,6 +7,8 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/security/app_lock_service.dart';
+import '../../../core/security/e2ee_service.dart';
+import '../../../core/security/recovery_pin_dialog.dart';
 import '../../../core/theme/theme_providers.dart';
 import '../../../core/update/app_update_service.dart';
 import '../../../core/update/update_dialog.dart';
@@ -183,6 +185,13 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     final effectiveAvatarUrl = _selectedPresetValue ?? profile?.avatarUrl;
     final themeMode = ref.watch(themeModeProvider);
     final lockState = ref.watch(appLockProvider);
+    final e2eeState = ref.watch(e2eeStateProvider);
+    final activeProfile =
+        ref.watch(currentProfileProvider).valueOrNull ?? widget.initialProfile;
+    final needsRestore = e2eeState.status == E2eeStatus.needsPinRestore;
+    final needsKeyReset = e2eeState.status == E2eeStatus.needsKeyReset;
+    final hasBackup =
+        (activeProfile?.hasRecoveryPinBackup ?? false) || e2eeState.hasCloudBackup;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Profile & Settings')),
@@ -472,6 +481,79 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                                 await ref
                                     .read(appLockProvider.notifier)
                                     .setScreenPrivacyEnabled(enabled);
+                              },
+                      ),
+                      const Divider(height: 1, indent: 20, endIndent: 20),
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
+                        ),
+                        leading: Icon(
+                          needsRestore || needsKeyReset
+                              ? Icons.key_off_rounded
+                              : Icons.key_rounded,
+                          color: needsRestore ? scheme.error : null,
+                        ),
+                        title: const Text(
+                          'Chat Recovery PIN (6-Digit)',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          needsRestore
+                              ? 'Tap to enter your 6-digit PIN and restore encrypted chats'
+                              : needsKeyReset
+                                  ? 'Encryption key reset required on this device'
+                                  : hasBackup
+                                      ? 'Cloud key backup active · Tap to change PIN'
+                                      : 'Back up your encryption key for new devices',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: (_isSaving || activeProfile == null)
+                            ? null
+                            : () async {
+                                final profile = activeProfile;
+                                HapticFeedback.lightImpact();
+                                if (needsRestore) {
+                                  final ok =
+                                      await showRestoreRecoveryPinDialog(
+                                    context,
+                                    ref,
+                                    profile,
+                                  );
+                                  if (ok && context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Encrypted chats unlocked.',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                } else if (needsKeyReset) {
+                                  await showKeyResetRequiredDialog(
+                                    context,
+                                    ref,
+                                    profile,
+                                  );
+                                } else {
+                                  final saved =
+                                      await showSetupRecoveryPinDialog(
+                                    context,
+                                    ref,
+                                    profile,
+                                    isChange: hasBackup,
+                                  );
+                                  if (saved && context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          '6-digit Recovery PIN saved.',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                }
                               },
                       ),
                       const SizedBox(height: 6),

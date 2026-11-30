@@ -8,9 +8,13 @@ import '../../../core/cache/local_cache_service.dart';
 import '../../../core/navigation/app_page_route.dart';
 import '../../../core/network/connectivity_providers.dart';
 import '../../../core/notifications/notification_providers.dart';
+import '../../../core/security/app_lock_service.dart';
+import '../../../core/security/e2ee_service.dart';
+import '../../../core/security/recovery_pin_dialog.dart';
 import '../../../core/update/app_update_service.dart';
 import '../../../core/update/update_dialog.dart';
 import '../../../core/widgets/user_avatar.dart';
+import '../../auth/domain/profile.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../auth/presentation/edit_profile_screen.dart';
 import '../../board/presentation/board_tab.dart';
@@ -38,6 +42,8 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _currentIndex = 0;
   final Set<String> _handledIncomingCallIds = {};
+  bool _isPinDialogOpen = false;
+  String? _promptedPinForKey;
 
   @override
   void initState() {
@@ -49,8 +55,95 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       await callKit.checkColdStartActiveCall();
       if (mounted) {
         unawaited(_checkForAppUpdate());
+        unawaited(_initE2eeAndSync());
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.circle.id != widget.circle.id) {
+      unawaited(_syncCircleKeys());
+    }
+  }
+
+  Future<void> _initE2eeAndSync() async {
+    final profile = ref.read(currentProfileProvider).valueOrNull;
+    if (profile == null || !mounted) return;
+    final e2ee = ref.read(e2eeServiceProvider);
+    final e2eeState = await e2ee.initializeForProfile(profile);
+    if (!mounted) return;
+    if (e2eeState.hasLocalPrivateKey) {
+      unawaited(_syncCircleKeys());
+    }
+    await _maybeHandleE2eeState(profile, e2eeState);
+  }
+
+  Future<void> _syncCircleKeys() async {
+    await ref
+        .read(e2eeServiceProvider)
+        .syncMissingMemberCircleKeys(widget.circle.id);
+  }
+
+  Future<void> _maybeHandleE2eeState(
+    Profile? profile,
+    E2eeState e2eeState,
+  ) async {
+    if (profile == null || !mounted || _isPinDialogOpen) return;
+    if (e2eeState.hasLocalPrivateKey) {
+      unawaited(_syncCircleKeys());
+    }
+    if (ref.read(appLockProvider).isLocked ||
+        ref.read(isCallScreenOpenProvider)) {
+      return;
+    }
+
+    final needsAction = e2eeState.status == E2eeStatus.needsPinRestore ||
+        e2eeState.status == E2eeStatus.needsPinSetup ||
+        e2eeState.status == E2eeStatus.needsKeyReset;
+    if (!needsAction) return;
+
+    final promptKey = '${profile.id}:${e2eeState.status.name}';
+    if (_promptedPinForKey == promptKey) return;
+    _promptedPinForKey = promptKey;
+    _isPinDialogOpen = true;
+
+    try {
+      switch (e2eeState.status) {
+        case E2eeStatus.needsPinRestore:
+          final restored =
+              await showRestoreRecoveryPinDialog(context, ref, profile);
+          if (restored && mounted) {
+            unawaited(_syncCircleKeys());
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Encrypted chats unlocked.')),
+            );
+          }
+          break;
+        case E2eeStatus.needsPinSetup:
+          final saved = await showSetupRecoveryPinDialog(context, ref, profile);
+          if (saved && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('6-digit Recovery PIN backup saved.'),
+              ),
+            );
+          }
+          break;
+        case E2eeStatus.needsKeyReset:
+          final reset = await showKeyResetRequiredDialog(context, ref, profile);
+          if (reset && mounted) {
+            unawaited(_syncCircleKeys());
+          }
+          break;
+        case E2eeStatus.uninitialized:
+        case E2eeStatus.ready:
+          break;
+      }
+    } finally {
+      _isPinDialogOpen = false;
+    }
   }
 
   Future<void> _checkForAppUpdate() async {
@@ -71,6 +164,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       beforeSignOut: () async {
         await notificationService.clearTokenForCurrentUser();
         await cache.clearAll();
+        ref.read(e2eeServiceProvider).resetInMemorySession();
       },
     );
     await ref.read(activeCircleIdProvider.notifier).setCircleId(null);
@@ -294,6 +388,39 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         ref.watch(isOnlineProvider.select((v) => v.valueOrNull ?? true));
     final profile = ref.watch(currentProfileProvider).valueOrNull;
     final currentUserId = ref.watch(currentUserProvider)?.id;
+
+    ref.listen<AsyncValue<Profile?>>(currentProfileProvider, (_, next) {
+      final loaded = next.valueOrNull;
+      if (loaded != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_initE2eeAndSync());
+        });
+      }
+    });
+
+    ref.listen<E2eeState>(e2eeStateProvider, (_, next) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(
+          _maybeHandleE2eeState(
+            ref.read(currentProfileProvider).valueOrNull,
+            next,
+          ),
+        );
+      });
+    });
+
+    ref.listen<bool>(appLockProvider.select((s) => s.isLocked), (prev, next) {
+      if (prev == true && next == false) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(
+            _maybeHandleE2eeState(
+              ref.read(currentProfileProvider).valueOrNull,
+              ref.read(e2eeStateProvider),
+            ),
+          );
+        });
+      }
+    });
 
     if (currentUserId != null) {
       ref.listen<AsyncValue<CallSession?>>(

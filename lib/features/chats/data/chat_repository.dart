@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/security/e2ee_service.dart';
+
 import '../domain/chat_message.dart';
 import '../domain/message_reaction.dart';
 
@@ -18,13 +20,14 @@ class _CachedSignedUrl {
 /// Handles real-time messaging, reactions, rich media uploads, signed URLs,
 /// read receipts, and 5-minute message deletion.
 class ChatRepository {
-  ChatRepository(this._client);
+  ChatRepository(this._client, [this._e2ee]);
 
   static const String _bucketName = 'chat-media';
   static const int _signedUrlTtlSeconds = 3600;
   static const int maxAttachmentBytes = 52428800; // 50 MB
 
   final SupabaseClient _client;
+  final E2eeService? _e2ee;
   final Map<String, _CachedSignedUrl> _signedUrlCache = {};
   final Map<String, Future<String>> _inFlightSignedUrls = {};
   final Set<String> _acknowledgedMessageIds = {};
@@ -104,15 +107,37 @@ class ChatRepository {
       return;
     }
 
+    var outgoingContent = trimmed;
+    var isEncrypted = false;
+    String? encryptionNonce;
+    var keyVersion = 1;
+
+    if (_e2ee != null && trimmed.isNotEmpty) {
+      final encrypted = await _e2ee.encryptOutgoingText(
+        circleId: circleId,
+        plaintext: trimmed,
+        receiverId: receiverId,
+      );
+      if (encrypted != null) {
+        outgoingContent = encrypted.ciphertextBase64;
+        isEncrypted = true;
+        encryptionNonce = encrypted.nonceBase64;
+        keyVersion = encrypted.keyVersion;
+      }
+    }
+
     await _client.from('messages').insert({
       'circle_id': circleId,
       'sender_id': senderId,
       'receiver_id': receiverId,
-      'content': trimmed,
+      'content': outgoingContent,
       'image_url': imageUrl,
       'attachment_type': attachmentType,
       'attachment_meta': attachmentMeta,
       'is_read': false,
+      'is_encrypted': isEncrypted,
+      'encryption_nonce': ?encryptionNonce,
+      'key_version': keyVersion,
     });
   }
 

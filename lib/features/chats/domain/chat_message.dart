@@ -11,6 +11,9 @@ class ChatMessage {
     this.attachmentMeta,
     this.mediaDownloadedBy = const [],
     this.mediaPurgedAt,
+    this.isEncrypted = false,
+    this.encryptionNonce,
+    this.keyVersion = 1,
     required this.isRead,
     required this.createdAt,
   });
@@ -25,10 +28,36 @@ class ChatMessage {
   final Map<String, dynamic>? attachmentMeta;
   final List<String> mediaDownloadedBy;
   final DateTime? mediaPurgedAt;
+  final bool isEncrypted;
+  final String? encryptionNonce;
+  final int keyVersion;
   final bool isRead;
   final DateTime createdAt;
 
   bool get isFamilyRoom => receiverId == null;
+
+  ChatMessage copyWith({
+    String? content,
+    bool? isRead,
+  }) {
+    return ChatMessage(
+      id: id,
+      circleId: circleId,
+      senderId: senderId,
+      receiverId: receiverId,
+      content: content ?? this.content,
+      imageUrl: imageUrl,
+      attachmentType: attachmentType,
+      attachmentMeta: attachmentMeta,
+      mediaDownloadedBy: mediaDownloadedBy,
+      mediaPurgedAt: mediaPurgedAt,
+      isEncrypted: isEncrypted,
+      encryptionNonce: encryptionNonce,
+      keyVersion: keyVersion,
+      isRead: isRead ?? this.isRead,
+      createdAt: createdAt,
+    );
+  }
 
   factory ChatMessage.fromMap(Map<String, dynamic> map) {
     final imageUrl = map['image_url'] as String?;
@@ -63,6 +92,9 @@ class ChatMessage {
       attachmentMeta: meta,
       mediaDownloadedBy: downloadedBy,
       mediaPurgedAt: purgedAt,
+      isEncrypted: (map['is_encrypted'] as bool?) ?? false,
+      encryptionNonce: map['encryption_nonce'] as String?,
+      keyVersion: (map['key_version'] as num?)?.toInt() ?? 1,
       isRead: (map['is_read'] as bool?) ?? false,
       createdAt: DateTime.parse(map['created_at'] as String).toLocal(),
     );
@@ -83,6 +115,9 @@ class ChatMessage {
       'attachment_meta': attachmentMeta,
       'media_downloaded_by': mediaDownloadedBy,
       'media_purged_at': mediaPurgedAt?.toUtc().toIso8601String(),
+      'is_encrypted': isEncrypted,
+      'encryption_nonce': encryptionNonce,
+      'key_version': keyVersion,
       'is_read': isRead,
       'created_at': createdAt.toUtc().toIso8601String(),
     };

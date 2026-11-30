@@ -1,14 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/cache/local_cache_service.dart';
 import '../../../core/network/connectivity_providers.dart';
+import '../../../core/security/e2ee_service.dart';
 import '../../../core/supabase/supabase_providers.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../data/circle_repository.dart';
 import '../domain/circle.dart';
 
 final circleRepositoryProvider = Provider<CircleRepository>((ref) {
-  return CircleRepository(ref.watch(supabaseClientProvider));
+  return CircleRepository(
+    ref.watch(supabaseClientProvider),
+    ref.watch(e2eeServiceProvider),
+  );
 });
 
 /// Fetches all circles the signed-in user belongs to.
@@ -61,6 +67,9 @@ final circleMembersProvider =
         await ref.watch(circleRepositoryProvider).fetchCircleMembers(circleId);
     await cache.saveCircleMembers(circleId, fresh);
     yield fresh;
+    unawaited(
+      ref.read(e2eeServiceProvider).syncMissingMemberCircleKeys(circleId),
+    );
   } catch (e) {
     if (cached.isEmpty && !isOfflineError(e)) rethrow;
     if (cached.isEmpty) rethrow;

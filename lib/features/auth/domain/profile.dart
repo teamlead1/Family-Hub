@@ -5,12 +5,25 @@ class Profile {
     required this.displayName,
     this.avatarUrl,
     this.fcmToken,
+    this.publicKey,
+    this.encryptedPrivateKey,
+    this.keySalt,
+    this.keyNonce,
   });
 
   final String id;
   final String displayName;
   final String? avatarUrl;
   final String? fcmToken;
+  final String? publicKey;
+  final String? encryptedPrivateKey;
+  final String? keySalt;
+  final String? keyNonce;
+
+  bool get hasRecoveryPinBackup =>
+      (encryptedPrivateKey?.trim().isNotEmpty ?? false) &&
+      (keySalt?.trim().isNotEmpty ?? false) &&
+      (keyNonce?.trim().isNotEmpty ?? false);
 
   factory Profile.fromMap(Map<String, dynamic> map) {
     return Profile(
@@ -18,6 +31,10 @@ class Profile {
       displayName: (map['display_name'] as String?) ?? '',
       avatarUrl: map['avatar_url'] as String?,
       fcmToken: map['fcm_token'] as String?,
+      publicKey: map['public_key'] as String?,
+      encryptedPrivateKey: map['encrypted_private_key'] as String?,
+      keySalt: map['key_salt'] as String?,
+      keyNonce: map['key_nonce'] as String?,
     );
   }
 
@@ -29,6 +46,10 @@ class Profile {
       'display_name': displayName,
       'avatar_url': avatarUrl,
       'fcm_token': fcmToken,
+      'public_key': publicKey,
+      'encrypted_private_key': encryptedPrivateKey,
+      'key_salt': keySalt,
+      'key_nonce': keyNonce,
     };
   }
 }

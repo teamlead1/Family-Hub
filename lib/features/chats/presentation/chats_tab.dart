@@ -28,7 +28,7 @@ class ChatsTab extends ConsumerWidget {
     final currentUserId = ref.watch(currentUserProvider)?.id;
     final membersAsync = ref.watch(circleMembersProvider(circle.id));
     final messages =
-        ref.watch(circleMessagesStreamProvider(circle.id)).valueOrNull ??
+        ref.watch(decryptedCircleMessagesProvider(circle.id)).valueOrNull ??
             const <ChatMessage>[];
 
     return membersAsync.when(

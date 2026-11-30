@@ -2,13 +2,15 @@ import 'dart:math';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/security/e2ee_service.dart';
 import '../domain/circle.dart';
 
 /// Manages family circles, 6-character invite codes, and memberships.
 class CircleRepository {
-  CircleRepository(this._client);
+  CircleRepository(this._client, [this._e2ee]);
 
   final SupabaseClient _client;
+  final E2eeService? _e2ee;
   static const _inviteAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   final _random = Random.secure();
 
@@ -68,6 +70,12 @@ class CircleRepository {
           'user_id': userId,
           'role': 'admin',
         });
+
+        try {
+          await _e2ee?.ensureCircleKeyForSend(circle.id);
+        } catch (_) {
+          // Key sync retries when HomeShell or members load.
+        }
 
         return circle;
       } on PostgrestException catch (e) {

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/notifications/notification_providers.dart';
 import 'core/security/app_lock_overlay.dart';
 import 'core/security/app_lock_service.dart';
+import 'core/security/e2ee_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_providers.dart';
 import 'features/auth/presentation/auth_providers.dart';
@@ -91,13 +92,26 @@ class _RootGate extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.listen(currentUserProvider, (prev, next) {
+      if (next == null) {
+        ref.read(e2eeServiceProvider).resetInMemorySession();
+      }
+    });
+
     final user = ref.watch(currentUserProvider);
     if (user == null) {
       return const AuthScreen();
     }
 
-    // Sync FCM token & listeners once per signed-in user.
+    // Sync FCM token & E2EE identity keys once per signed-in user.
     ref.read(notificationServiceProvider).syncForSignedInUser(user.id);
+    final profile = ref.watch(currentProfileProvider).valueOrNull;
+    if (profile != null) {
+      final e2ee = ref.read(e2eeServiceProvider);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(e2ee.initializeForProfile(profile));
+      });
+    }
 
     // If a tapped notification targets a specific circle, switch to it.
     final pendingTarget = ref.watch(pendingNotificationRouteProvider);

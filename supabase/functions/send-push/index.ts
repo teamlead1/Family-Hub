@@ -7,6 +7,7 @@ interface MessageRecord {
   receiver_id: string | null;
   content: string;
   image_url: string | null;
+  is_encrypted?: boolean;
 }
 
 interface WebhookPayload {
@@ -97,6 +98,9 @@ async function getGoogleAccessToken(sa: ServiceAccount): Promise<string> {
 }
 
 function buildBodyPreview(record: MessageRecord): string {
+  if (record.is_encrypted === true) {
+    return "🔒 New encrypted message";
+  }
   const text = (record.content ?? "").trim();
   if (text.length > 0) {
     return text.length > 140 ? `${text.slice(0, 137)}...` : text;

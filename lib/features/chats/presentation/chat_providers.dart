@@ -2,7 +2,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/cache/local_cache_service.dart';
 import '../../../core/network/connectivity_providers.dart';
+import '../../../core/security/e2ee_service.dart';
 import '../../../core/supabase/supabase_providers.dart';
+import '../../circle/presentation/circle_providers.dart';
 import '../data/chat_repository.dart';
 import '../data/local_media_service.dart';
 import '../domain/chat_message.dart';
@@ -82,7 +84,33 @@ final optimisticReactionsProvider = StateNotifierProvider.family<
 );
 
 final chatRepositoryProvider = Provider<ChatRepository>((ref) {
-  return ChatRepository(ref.watch(supabaseClientProvider));
+  return ChatRepository(
+    ref.watch(supabaseClientProvider),
+    ref.watch(e2eeServiceProvider),
+  );
+});
+
+final circleKeysStreamProvider =
+    StreamProvider.family<void, String>((ref, circleId) {
+  ref.watch(e2eeStateProvider);
+  return ref.watch(e2eeServiceProvider).watchMyCircleKeys(circleId);
+});
+
+final decryptedCircleMessagesProvider =
+    FutureProvider.family<List<ChatMessage>, String>((ref, circleId) async {
+  final rawMessages =
+      await ref.watch(circleMessagesStreamProvider(circleId).future);
+  ref.watch(e2eeStateProvider);
+  ref.watch(circleKeysStreamProvider(circleId));
+  final members =
+      ref.watch(circleMembersProvider(circleId)).valueOrNull ?? const [];
+  final memberPublicKeys = {
+    for (final m in members) m.userId: m.profile.publicKey,
+  };
+  return ref.watch(e2eeServiceProvider).decryptMessages(
+        rawMessages,
+        memberPublicKeys: memberPublicKeys,
+      );
 });
 
 final localMediaServiceProvider = Provider<LocalMediaService>((ref) {
