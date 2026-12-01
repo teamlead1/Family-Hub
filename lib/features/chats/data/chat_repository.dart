@@ -247,6 +247,7 @@ class ChatRepository {
     required int durationMs,
     required List<double> amplitudes,
     String? receiverId,
+    Map<String, dynamic>? extraMeta,
   }) {
     return sendMediaMessage(
       circleId: circleId,
@@ -259,6 +260,7 @@ class ChatRepository {
         'voice_note': true,
         'duration_ms': durationMs,
         'amplitudes': amplitudes,
+        ...?extraMeta,
       },
     );
   }

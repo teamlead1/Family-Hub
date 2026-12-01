@@ -36,6 +36,11 @@ class ChatMessage {
 
   bool get isFamilyRoom => receiverId == null;
 
+  String? get replyToId => attachmentMeta?['reply_to_id'] as String?;
+  String? get replyToSender => attachmentMeta?['reply_to_sender'] as String?;
+  String? get replyToPreview => attachmentMeta?['reply_to_preview'] as String?;
+  bool get isForwarded => attachmentMeta?['is_forwarded'] == true;
+
   ChatMessage copyWith({
     String? content,
     bool? isRead,
