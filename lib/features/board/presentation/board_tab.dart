@@ -55,9 +55,7 @@ class _BoardTabState extends ConsumerState<BoardTab> {
                   decoration: const InputDecoration(labelText: 'Category'),
                   items: _categories
                       .where((c) => c != 'All')
-                      .map(
-                        (c) => DropdownMenuItem(value: c, child: Text(c)),
-                      )
+                      .map((c) => DropdownMenuItem(value: c, child: Text(c)))
                       .toList(),
                   onChanged: (value) {
                     if (value != null) {
@@ -190,17 +188,19 @@ class _BoardTabState extends ConsumerState<BoardTab> {
                 final filtered = _selectedCategory == 'All'
                     ? notes
                     : notes
-                        .where((n) => n.category == _selectedCategory)
-                        .toList();
+                          .where((n) => n.category == _selectedCategory)
+                          .toList();
 
                 if (filtered.isEmpty) {
                   return const EmptyStateView(
                     icon: Icons.push_pin_outlined,
                     title: 'No pinned cards yet',
-                    subtitle:
-                        'Tap "Pin Info" to save Wi-Fi passwords, bills, or emergency contacts.',
+                    subtitle: 'Tap "Pin Info" to save Wi-Fi passwords, bills, or emergency contacts.',
                   );
                 }
+
+                final featured = filtered.first;
+                final older = filtered.skip(1).toList();
 
                 return RefreshIndicator(
                   onRefresh: () async {
@@ -210,16 +210,17 @@ class _BoardTabState extends ConsumerState<BoardTab> {
                     // ignore: deprecated_member_use
                     cacheExtent: 600,
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 92),
-                    itemCount: filtered.length,
+                    itemCount: older.length + 1,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
                     itemBuilder: (context, index) {
-                      final note = filtered[index];
+                      final note = index == 0 ? featured : older[index - 1];
                       return StaggeredFadeSlide(
                         index: index,
                         child: PressableScale(
                           child: RepaintBoundary(
                             child: _PinnedNoteCard(
                               note: note,
+                              featured: index == 0,
                               onEdit: () => _showNoteDialog(existing: note),
                               onDelete: () => _deleteNote(note),
                             ),
@@ -243,11 +244,13 @@ class _PinnedNoteCard extends StatelessWidget {
     required this.note,
     required this.onEdit,
     required this.onDelete,
+    this.featured = false,
   });
 
   final PinnedNote note;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final bool featured;
 
   IconData _categoryIcon(String category) {
     switch (category) {
@@ -269,6 +272,8 @@ class _PinnedNoteCard extends StatelessWidget {
     final updatedLabel = DateFormat.MMMd().add_jm().format(note.updatedAt);
 
     return Card(
+      color: featured ? scheme.primaryContainer.withValues(alpha: 0.65) : null,
+      elevation: featured ? 1 : 0,
       child: Padding(
         padding: const EdgeInsets.all(18),
         child: Column(
@@ -276,9 +281,24 @@ class _PinnedNoteCard extends StatelessWidget {
           children: [
             Row(
               children: [
+                if (featured) ...[
+                  Icon(Icons.star_rounded, color: scheme.primary, size: 20),
+                  const SizedBox(width: 6),
+                  Text(
+                    'CURRENT',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                  const Spacer(),
+                ],
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
                   decoration: BoxDecoration(
                     color: scheme.primaryContainer.withValues(alpha: 0.6),
                     borderRadius: BorderRadius.circular(20),

@@ -42,7 +42,9 @@ class _ListsTabState extends ConsumerState<ListsTab> {
     setState(() => _isAdding = true);
     _itemController.clear();
     try {
-      await ref.read(listsRepositoryProvider).addItem(
+      await ref
+          .read(listsRepositoryProvider)
+          .addItem(
             circleId: widget.circle.id,
             listName: _selectedList,
             label: label,
@@ -63,15 +65,15 @@ class _ListsTabState extends ConsumerState<ListsTab> {
 
   Future<void> _toggleOptimistic(ListItem item, bool nextChecked) async {
     HapticFeedback.lightImpact();
-    final notifier =
-        ref.read(optimisticListTogglesProvider(widget.circle.id).notifier);
+    final notifier = ref.read(
+      optimisticListTogglesProvider(widget.circle.id).notifier,
+    );
     notifier.setToggle(item.id, nextChecked);
 
     try {
-      await ref.read(listsRepositoryProvider).toggleItem(
-            itemId: item.id,
-            isChecked: nextChecked,
-          );
+      await ref
+          .read(listsRepositoryProvider)
+          .toggleItem(itemId: item.id, isChecked: nextChecked);
     } catch (e) {
       notifier.clear(item.id);
       if (!mounted) return;
@@ -119,10 +121,12 @@ class _ListsTabState extends ConsumerState<ListsTab> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final itemsAsync =
-        ref.watch(circleListItemsStreamProvider(widget.circle.id));
-    final optimisticToggles =
-        ref.watch(optimisticListTogglesProvider(widget.circle.id));
+    final itemsAsync = ref.watch(
+      circleListItemsStreamProvider(widget.circle.id),
+    );
+    final optimisticToggles = ref.watch(
+      optimisticListTogglesProvider(widget.circle.id),
+    );
 
     return itemsAsync.when(
       loading: () => const ListsSkeletonView(),
@@ -140,9 +144,10 @@ class _ListsTabState extends ConsumerState<ListsTab> {
           _selectedList,
         }.toList();
 
-        final visibleItems = allItems
-            .where((item) => item.listName == _selectedList)
-            .map((item) {
+        final visibleItems =
+            allItems.where((item) => item.listName == _selectedList).map((
+              item,
+            ) {
               final override = optimisticToggles[item.id];
               if (override == null || override == item.isChecked) return item;
               return ListItem(
@@ -154,14 +159,12 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                 updatedBy: item.updatedBy,
                 createdAt: item.createdAt,
               );
-            })
-            .toList()
-          ..sort((a, b) {
-            if (a.isChecked != b.isChecked) {
-              return a.isChecked ? 1 : -1;
-            }
-            return a.createdAt.compareTo(b.createdAt);
-          });
+            }).toList()..sort((a, b) {
+              if (a.isChecked != b.isChecked) {
+                return a.isChecked ? 1 : -1;
+              }
+              return a.createdAt.compareTo(b.createdAt);
+            });
 
         final completedCount = visibleItems.where((i) => i.isChecked).length;
         final totalCount = visibleItems.length;
@@ -169,12 +172,35 @@ class _ListsTabState extends ConsumerState<ListsTab> {
 
         return Column(
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Row(
+                children: [
+                  Text(
+                    'Shared lists',
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '$completedCount / $totalCount',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
             SizedBox(
               height: 56,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
                 children: [
                   ...listNames.map(
                     (name) => Padding(
@@ -182,8 +208,7 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                       child: ChoiceChip(
                         label: Text(name),
                         selected: name == _selectedList,
-                        onSelected: (_) =>
-                            setState(() => _selectedList = name),
+                        onSelected: (_) => setState(() => _selectedList = name),
                       ),
                     ),
                   ),
@@ -247,12 +272,37 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                       textCapitalization: TextCapitalization.sentences,
                       onSubmitted: (_) => _addItem(),
                       decoration: InputDecoration(
-                        hintText: 'Add to $_selectedList...',
+                        hintText: 'Add an item to $_selectedList',
+                        prefixIcon: Icon(
+                          Icons.add_task_rounded,
+                          color: scheme.primary,
+                        ),
+                        filled: true,
+                        fillColor: scheme.surfaceContainerHigh,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          borderSide: BorderSide(
+                            color: scheme.primary,
+                            width: 1.5,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   IconButton.filled(
+                    tooltip: 'Add item',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(52),
+                    ),
                     onPressed: _isAdding ? null : _addItem,
                     icon: const Icon(Icons.add_rounded),
                   ),
@@ -264,8 +314,7 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                   ? EmptyStateView(
                       icon: Icons.checklist_rounded,
                       title: '$_selectedList is empty',
-                      subtitle:
-                          'Add items above to share a live checklist with your circle.',
+                      subtitle: 'Add items above to share a live checklist with your circle.',
                     )
                   : ListView.separated(
                       // ignore: deprecated_member_use
@@ -293,7 +342,8 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                                   showActionErrorSnackBar(
                                     context,
                                     e,
-                                    isOnline: ref
+                                    isOnline:
+                                        ref
                                             .read(isOnlineProvider)
                                             .valueOrNull ??
                                         true,
@@ -349,8 +399,10 @@ class _ChecklistRow extends StatelessWidget {
       ),
       child: Card(
         child: ListTile(
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 2,
+          ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
@@ -360,8 +412,13 @@ class _ChecklistRow extends StatelessWidget {
             child: Checkbox(
               value: item.isChecked,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(7),
               ),
+              side: BorderSide(
+                color: item.isChecked ? scheme.primary : scheme.outline,
+                width: 2,
+              ),
+              visualDensity: VisualDensity.comfortable,
               onChanged: (value) => onToggle(value ?? false),
             ),
           ),
@@ -371,8 +428,7 @@ class _ChecklistRow extends StatelessWidget {
             child: AnimatedDefaultTextStyle(
               duration: const Duration(milliseconds: 200),
               style: (theme.textTheme.bodyLarge ?? const TextStyle()).copyWith(
-                decoration:
-                    item.isChecked ? TextDecoration.lineThrough : null,
+                decoration: item.isChecked ? TextDecoration.lineThrough : null,
                 color: item.isChecked
                     ? scheme.onSurfaceVariant
                     : scheme.onSurface,
