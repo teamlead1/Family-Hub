@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -79,6 +80,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   String? _dismissedNoteId;
   ChatMessage? _replyingToMessage;
   String? _replyingToSenderName;
+  bool _showEmojiPicker = false;
+  final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey _activeMatchKey = GlobalKey();
   final List<double> _recordedAmplitudes = [];
 
@@ -167,6 +170,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     _searchController.removeListener(_onSearchChanged);
     _scrollController.removeListener(_onScrollChanged);
     _messageController.dispose();
+    _composerFocusNode.dispose();
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -1103,6 +1107,60 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     }
   }
 
+  Config _emojiPickerConfig(ColorScheme scheme) {
+    return Config(
+      height: 280,
+      checkPlatformCompatibility: true,
+      emojiViewConfig: EmojiViewConfig(
+        backgroundColor: scheme.surface,
+        columns: 8,
+        emojiSizeMax: 28,
+      ),
+      categoryViewConfig: CategoryViewConfig(
+        backgroundColor: scheme.surfaceContainerHigh,
+        indicatorColor: scheme.primary,
+        iconColorSelected: scheme.primary,
+        iconColor: scheme.onSurfaceVariant,
+        dividerColor: scheme.outlineVariant.withValues(alpha: 0.4),
+      ),
+      bottomActionBarConfig: const BottomActionBarConfig(enabled: false),
+      searchViewConfig: SearchViewConfig(
+        backgroundColor: scheme.surfaceContainerHigh,
+        buttonIconColor: scheme.primary,
+      ),
+    );
+  }
+
+  Future<void> _showFullReactionEmojiPicker({
+    required String messageId,
+    required String? currentActiveEmoji,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final scheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: SizedBox(
+            height: 360,
+            child: EmojiPicker(
+              onEmojiSelected: (_, emoji) {
+                HapticFeedback.selectionClick();
+                Navigator.pop(sheetContext);
+                _toggleReactionOptimistic(
+                  messageId: messageId,
+                  emoji: emoji.emoji,
+                  currentActiveEmoji: currentActiveEmoji,
+                );
+              },
+              config: _emojiPickerConfig(scheme),
+            ),
+          ),
+        );
+      },
+    );
+  }
   Future<void> _showMessageOptions(
     ChatMessage message, {
     required bool isMe,
@@ -1200,36 +1258,52 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: _reactionEmojis.map((emoji) {
-                      final isActive = emoji == myEmoji;
-                      return PressableScale(
-                        scaleDown: 0.9,
-                        child: GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            Navigator.pop(sheetContext);
-                            _toggleReactionOptimistic(
-                              messageId: message.id,
-                              emoji: emoji,
-                              currentActiveEmoji: myEmoji,
-                            );
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: isActive
-                                  ? scheme.primaryContainer
-                                  : Colors.transparent,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Text(
-                              emoji,
-                              style: const TextStyle(fontSize: 26),
+                    children: [
+                      ..._reactionEmojis.map((emoji) {
+                        final isActive = emoji == myEmoji;
+                        return PressableScale(
+                          scaleDown: 0.9,
+                          child: GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              Navigator.pop(sheetContext);
+                              _toggleReactionOptimistic(
+                                messageId: message.id,
+                                emoji: emoji,
+                                currentActiveEmoji: myEmoji,
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: isActive
+                                    ? scheme.primaryContainer
+                                    : Colors.transparent,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Text(
+                                emoji,
+                                style: const TextStyle(fontSize: 26),
+                              ),
                             ),
                           ),
+                        );
+                      }),
+                      IconButton(
+                        tooltip: 'More emojis',
+                        onPressed: () {
+                          Navigator.pop(sheetContext);
+                          _showFullReactionEmojiPicker(
+                            messageId: message.id,
+                            currentActiveEmoji: myEmoji,
+                          );
+                        },
+                        icon: Icon(
+                          Icons.add_circle_outline_rounded,
+                          color: scheme.onSurfaceVariant,
                         ),
-                      );
-                    }).toList(),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -2388,6 +2462,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                             ),
                             child: TextField(
                               controller: _messageController,
+                              focusNode: _composerFocusNode,
+                              onTap: () {
+                                if (_showEmojiPicker) {
+                                  setState(() => _showEmojiPicker = false);
+                                }
+                              },
                               textCapitalization: TextCapitalization.sentences,
                               minLines: 1,
                               maxLines: 4,
@@ -2399,8 +2479,30 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                 enabledBorder: InputBorder.none,
                                 focusedBorder: InputBorder.none,
                                 contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
+                                  horizontal: 4,
                                   vertical: 10,
+                                ),
+                                prefixIcon: IconButton(
+                                  tooltip: _showEmojiPicker
+                                      ? 'Show keyboard'
+                                      : 'Emojis',
+                                  color: scheme.primary,
+                                  onPressed: _isUploadingAttachment
+                                      ? null
+                                      : () {
+                                          if (_showEmojiPicker) {
+                                            setState(() => _showEmojiPicker = false);
+                                            _composerFocusNode.requestFocus();
+                                          } else {
+                                            FocusScope.of(context).unfocus();
+                                            setState(() => _showEmojiPicker = true);
+                                          }
+                                        },
+                                  icon: Icon(
+                                    _showEmojiPicker
+                                        ? Icons.keyboard_rounded
+                                        : Icons.emoji_emotions_outlined,
+                                  ),
                                 ),
                                 suffixIcon: IconButton(
                                   tooltip: 'Take photo',
@@ -2484,6 +2586,17 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                     ),
             ),
           ),
+          if (_showEmojiPicker && !_isRecording)
+            SafeArea(
+              top: false,
+              child: SizedBox(
+                height: 280,
+                child: EmojiPicker(
+                  textEditingController: _messageController,
+                  config: _emojiPickerConfig(scheme),
+                ),
+              ),
+            ),
         ],
       ),
     );
