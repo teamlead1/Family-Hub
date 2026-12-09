@@ -87,6 +87,8 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
   String? _attachmentStatusLabel;
   bool _hasText = false;
   bool _showScrollToBottom = false;
+  bool _initialScrollScheduled = false;
+  bool _didInitialScroll = false;
 
   bool _isSearchOpen = false;
   String _searchQuery = '';
@@ -1371,6 +1373,28 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     });
   }
 
+  void _scrollToLatestOnOpen({int attempt = 0}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_scrollController.hasClients) {
+        if (attempt < 6) _scrollToLatestOnOpen(attempt: attempt + 1);
+        return;
+      }
+
+      final position = _scrollController.position;
+      position.jumpTo(position.maxScrollExtent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) return;
+        final current = _scrollController.position;
+        if (current.maxScrollExtent - current.pixels > 1 && attempt < 6) {
+          _scrollToLatestOnOpen(attempt: attempt + 1);
+        } else {
+          _initialScrollScheduled = false;
+        }
+      });
+    });
+  }
+
   bool _isSameCalendarDay(DateTime a, DateTime b) {
     return a.year == b.year && a.month == b.month && a.day == b.day;
   }
@@ -2046,6 +2070,14 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                       );
                     }
 
+                    if (!_isSearchOpen &&
+                        widget.initialTargetMessageId == null &&
+                        !_didInitialScroll &&
+                        !_initialScrollScheduled) {
+                      _didInitialScroll = true;
+                      _initialScrollScheduled = true;
+                      _scrollToLatestOnOpen();
+                    }
                     return ListView.builder(
                       controller: _scrollController,
                       // ignore: deprecated_member_use

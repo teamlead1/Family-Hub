@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -36,6 +38,9 @@ class CallController extends ChangeNotifier {
 
   final RTCVideoRenderer localRenderer = RTCVideoRenderer();
   final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
+  final AudioPlayer _ringbackPlayer = AudioPlayer();
+  Future<void>? _ringbackStartFuture;
+  bool _ringbackUsingSpeaker = false;
 
   Map<String, dynamic> _buildRtcConfig() {
     final iceServers = <Map<String, dynamic>>[
@@ -89,6 +94,105 @@ class CallController extends ChangeNotifier {
   bool _hasRemoteVideo = false;
   int _durationSeconds = 0;
   String? _errorMessage;
+
+  bool get _shouldPlayRingback =>
+      !_disposed && !_isEnding && _phase == CallPhase.ringing;
+
+  Uint8List _buildRingbackTone() {
+    const sampleRate = 16000;
+    const cycleSeconds = 6;
+    const ringSeconds = 2;
+    const sampleBytes = 2;
+    final sampleCount = sampleRate * cycleSeconds;
+    final wav = Uint8List(44 + sampleCount * sampleBytes);
+    final header = ByteData.sublistView(wav);
+
+    void writeAscii(int offset, String value) {
+      for (var i = 0; i < value.length; i++) {
+        header.setUint8(offset + i, value.codeUnitAt(i));
+      }
+    }
+
+    writeAscii(0, 'RIFF');
+    header.setUint32(4, wav.length - 8, Endian.little);
+    writeAscii(8, 'WAVE');
+    writeAscii(12, 'fmt ');
+    header.setUint32(16, 16, Endian.little);
+    header.setUint16(20, 1, Endian.little);
+    header.setUint16(22, 1, Endian.little);
+    header.setUint32(24, sampleRate, Endian.little);
+    header.setUint32(28, sampleRate * sampleBytes, Endian.little);
+    header.setUint16(32, sampleBytes, Endian.little);
+    header.setUint16(34, 16, Endian.little);
+    writeAscii(36, 'data');
+    header.setUint32(40, sampleCount * sampleBytes, Endian.little);
+
+    for (var i = 0; i < sampleCount; i++) {
+      final seconds = i / sampleRate;
+      var sample = 0.0;
+      if (seconds < ringSeconds) {
+        final fade = math
+            .min(
+              1.0,
+              math.min(seconds / 0.025, (ringSeconds - seconds) / 0.025),
+            )
+            .toDouble();
+        sample =
+            (math.sin(2 * math.pi * 440 * seconds) +
+                math.sin(2 * math.pi * 480 * seconds)) *
+            0.18 *
+            fade;
+      }
+      final pcm = (sample.clamp(-1.0, 1.0) * 32767).round();
+      header.setInt16(44 + i * sampleBytes, pcm, Endian.little);
+    }
+
+    return wav;
+  }
+
+  void _startRingback() {
+    if (!_shouldPlayRingback || _ringbackStartFuture != null) return;
+    _ringbackStartFuture = _playRingback();
+  }
+
+  Future<void> _playRingback() async {
+    try {
+      await Helper.setSpeakerphoneOn(true);
+      _ringbackUsingSpeaker = true;
+    } catch (_) {
+      // Continue with ringback even if the platform cannot change routing.
+    }
+
+    if (!_shouldPlayRingback) return;
+    try {
+      await _ringbackPlayer.setReleaseMode(ReleaseMode.loop);
+      if (!_shouldPlayRingback) return;
+      await _ringbackPlayer.play(
+        BytesSource(_buildRingbackTone(), mimeType: 'audio/wav'),
+        volume: 0.45,
+      );
+    } catch (_) {
+      // Ringback is best-effort and must not interrupt call signaling.
+    }
+  }
+
+  Future<void> _stopRingback() async {
+    final starting = _ringbackStartFuture;
+    if (starting != null) await starting;
+    try {
+      await _ringbackPlayer.stop();
+    } catch (_) {
+      // The player can already be released while the call is closing.
+    }
+    if (_ringbackUsingSpeaker) {
+      _ringbackUsingSpeaker = false;
+      try {
+        await Helper.setSpeakerphoneOn(_isSpeakerOn);
+      } catch (_) {
+        // Preserve call cleanup if the platform cannot change audio routing.
+      }
+    }
+  }
 
   CallPhase get phase => _phase;
   bool get isVideo => callType == 'video';
@@ -279,6 +383,7 @@ class CallController extends ChangeNotifier {
       _callId = session.id;
       _phase = CallPhase.ringing;
       _notify();
+      _startRingback();
 
       for (final queued in _pendingLocalCandidates) {
         await repository.addIceCandidate(callId: session.id, candidate: queued);
@@ -424,6 +529,7 @@ class CallController extends ChangeNotifier {
   Future<void> _handleRemoteTerminalStatus(String status) async {
     if (_disposed || _isEnding) return;
     _isEnding = true;
+    unawaited(_stopRingback());
     _cancelDisconnectFallback();
     _ringTimeoutTimer?.cancel();
     _durationTimer?.cancel();
@@ -455,6 +561,7 @@ class CallController extends ChangeNotifier {
     if (_phase == CallPhase.connected) return;
     _ringTimeoutTimer?.cancel();
     _phase = CallPhase.connected;
+    unawaited(_stopRingback());
     _durationTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_disposed && _phase == CallPhase.connected) {
         _durationSeconds++;
@@ -498,6 +605,7 @@ class CallController extends ChangeNotifier {
   Future<void> endCall({String status = 'ended'}) async {
     if (_isEnding) return;
     _isEnding = true;
+    await _stopRingback();
     _cancelDisconnectFallback();
     _ringTimeoutTimer?.cancel();
     _durationTimer?.cancel();
@@ -560,6 +668,7 @@ class CallController extends ChangeNotifier {
   }
 
   void _setError(String message) {
+    unawaited(_stopRingback());
     _errorMessage = message;
     _phase = CallPhase.error;
     _notify();
@@ -576,6 +685,7 @@ class CallController extends ChangeNotifier {
     _disposed = true;
     _ringTimeoutTimer?.cancel();
     _durationTimer?.cancel();
+    unawaited(_stopRingback().whenComplete(_ringbackPlayer.dispose));
     _cleanupWebRtc().whenComplete(() {
       if (_renderersInitialized) {
         localRenderer.srcObject = null;
