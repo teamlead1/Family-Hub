@@ -60,6 +60,7 @@ class CallController extends ChangeNotifier {
     return {
       'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
+      'iceCandidatePoolSize': 4,
     };
   }
 
@@ -237,7 +238,15 @@ class CallController extends ChangeNotifier {
     }
 
     final mediaConstraints = <String, dynamic>{
-      'audio': true,
+      'audio': <String, dynamic>{
+        'echoCancellation': true,
+        'noiseSuppression': true,
+        'autoGainControl': true,
+        'googEchoCancellation': true,
+        'googNoiseSuppression': true,
+        'googAutoGainControl': true,
+        'googHighpassFilter': true,
+      },
       'video': isVideo
           ? <String, dynamic>{
               'facingMode': 'user',
@@ -260,7 +269,23 @@ class CallController extends ChangeNotifier {
     _peerConnection = await createPeerConnection(_buildRtcConfig());
 
     for (final track in _localStream!.getTracks()) {
-      await _peerConnection!.addTrack(track, _localStream!);
+      final sender = await _peerConnection!.addTrack(track, _localStream!);
+      try {
+        final params = sender.parameters;
+        params.degradationPreference =
+            RTCDegradationPreference.MAINTAIN_FRAMERATE;
+        if (params.encodings != null && params.encodings!.isNotEmpty) {
+          for (final enc in params.encodings!) {
+            enc.maxBitrate = track.kind == 'video' ? 1500000 : 48000;
+            if (track.kind == 'video') {
+              enc.maxFramerate = 30;
+            }
+          }
+          await sender.setParameters(params);
+        }
+      } catch (_) {
+        // Ignore if platform sender does not support runtime parameter tuning.
+      }
     }
 
     _peerConnection!.onTrack = (RTCTrackEvent event) async {

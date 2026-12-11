@@ -11,7 +11,11 @@ class AppTheme {
     final scheme = ColorScheme.fromSeed(
       seedColor: brandSeed,
       brightness: Brightness.light,
-      surface: const Color(0xFFF6FAF9),
+      surface: const Color(0xFFF6F7F4),
+      surfaceContainerLowest: const Color(0xFFFFFFFF),
+      surfaceContainerLow: const Color(0xFFFFFFFF),
+      surfaceContainer: const Color(0xFFF0F2EE),
+      surfaceContainerHigh: const Color(0xFFEBEFE9),
     );
     return _buildTheme(scheme);
   }
@@ -82,16 +86,24 @@ class AppTheme {
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: scheme.surfaceContainerLow,
-        indicatorColor: scheme.secondaryContainer,
+        indicatorColor: scheme.primaryContainer,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
-        height: 72,
+        height: 74,
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return textTheme.labelMedium?.copyWith(
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? scheme.primary : scheme.onSurfaceVariant,
+          );
+        }),
       ),
       cardTheme: CardThemeData(
         elevation: 0,
         color: scheme.surfaceContainerLow,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(20),
           side: BorderSide(color: borderColor),
         ),
       ),
