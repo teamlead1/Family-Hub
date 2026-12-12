@@ -1512,14 +1512,15 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final theme = Theme.of(context);
     final scheme = theme.brightness == Brightness.light
         ? theme.colorScheme.copyWith(
-            surface: const Color(0xFFFAF7F2),
-            onSurface: const Color(0xFF20231E),
-            onSurfaceVariant: const Color(0xFF56594F),
-            surfaceContainerHigh: const Color(0xFFF0EAE0),
-            primary: const Color(0xFF28543A),
+            surface: const Color(0xFFEDEDED),
+            onSurface: const Color(0xFF191919),
+            onSurfaceVariant: const Color(0xFF7F7F7F),
+            surfaceContainerLowest: const Color(0xFFFFFFFF),
+            surfaceContainerHigh: const Color(0xFFFFFFFF),
+            primary: const Color(0xFF07C160),
             onPrimary: Colors.white,
-            primaryContainer: const Color(0xFFDCE5D2),
-            onPrimaryContainer: const Color(0xFF1D3324),
+            primaryContainer: const Color(0xFF95EC69),
+            onPrimaryContainer: const Color(0xFF111111),
           )
         : theme.colorScheme;
     final notes = ref.watch(pinnedNotesProvider(widget.circle.id)).valueOrNull;

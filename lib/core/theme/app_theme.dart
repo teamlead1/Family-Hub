@@ -5,17 +5,24 @@ import 'package:google_fonts/google_fonts.dart';
 class AppTheme {
   const AppTheme._();
 
-  static const Color brandSeed = Color(0xFF0F766E);
+  static const Color brandSeed = Color(0xFF07C160);
 
   static ThemeData get light {
     final scheme = ColorScheme.fromSeed(
       seedColor: brandSeed,
       brightness: Brightness.light,
-      surface: const Color(0xFFF6F7F4),
+      primary: const Color(0xFF07C160),
+      onPrimary: Colors.white,
+      primaryContainer: const Color(0xFF95EC69),
+      onPrimaryContainer: const Color(0xFF111111),
+      surface: const Color(0xFFEDEDED),
+      onSurface: const Color(0xFF191919),
+      onSurfaceVariant: const Color(0xFF7F7F7F),
       surfaceContainerLowest: const Color(0xFFFFFFFF),
       surfaceContainerLow: const Color(0xFFFFFFFF),
-      surfaceContainer: const Color(0xFFF0F2EE),
-      surfaceContainerHigh: const Color(0xFFEBEFE9),
+      surfaceContainer: const Color(0xFFF7F7F7),
+      surfaceContainerHigh: const Color(0xFFF7F7F7),
+      outlineVariant: const Color(0xFFDCDCDC),
     );
     return _buildTheme(scheme);
   }
@@ -85,15 +92,22 @@ class AppTheme {
         elevation: 0,
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: scheme.surfaceContainerLow,
-        indicatorColor: scheme.primaryContainer,
+        backgroundColor: scheme.surfaceContainer,
+        indicatorColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        height: 74,
+        height: 64,
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(
+            color: selected ? scheme.primary : scheme.onSurfaceVariant,
+            size: 24,
+          );
+        }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return textTheme.labelMedium?.copyWith(
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          return textTheme.labelSmall?.copyWith(
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected ? scheme.primary : scheme.onSurfaceVariant,
           );
         }),
@@ -103,7 +117,7 @@ class AppTheme {
         color: scheme.surfaceContainerLow,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(12),
           side: BorderSide(color: borderColor),
         ),
       ),
