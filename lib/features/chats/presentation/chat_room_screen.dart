@@ -25,6 +25,7 @@ import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
 import '../../../core/widgets/realtime_error_view.dart';
 import '../../../core/widgets/user_avatar.dart';
+import '../../ai/presentation/chat_ai_assistant_sheet.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../board/presentation/board_providers.dart';
 import '../../calls/presentation/call_screen.dart';
@@ -1909,6 +1910,28 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 ),
               ),
         actions: [
+          IconButton(
+            tooltip: 'Gemini Assistant',
+            icon: const Icon(Icons.auto_awesome_rounded),
+            onPressed: () {
+              HapticFeedback.lightImpact();
+              showChatAiAssistantSheet(
+                context,
+                circle: liveCircle,
+                roomTitle: isGroupChat ? liveCircle.name : peerName,
+                messages: searchableMessages,
+                memberMap: memberMap,
+                currentUserId: currentUserId,
+                onUseReply: (draft) {
+                  _messageController.text = draft;
+                  _messageController.selection = TextSelection.fromPosition(
+                    TextPosition(offset: draft.length),
+                  );
+                  _composerFocusNode.requestFocus();
+                },
+              );
+            },
+          ),
           IconButton(
             tooltip: 'Search messages',
             icon: const Icon(Icons.search_rounded),

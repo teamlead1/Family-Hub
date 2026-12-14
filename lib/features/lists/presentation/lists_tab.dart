@@ -7,6 +7,7 @@ import '../../../core/widgets/empty_state_view.dart';
 import '../../../core/widgets/pressable_scale.dart';
 import '../../../core/widgets/realtime_error_view.dart';
 import '../../../core/widgets/shimmer_box.dart';
+import '../../ai/presentation/smart_list_sheet.dart';
 import '../../circle/domain/circle.dart';
 import '../domain/list_item.dart';
 import 'lists_providers.dart';
@@ -296,6 +297,22 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                         ),
                       ),
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Smart Add with Gemini',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(52),
+                    ),
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      showSmartListSheet(
+                        context,
+                        circleId: widget.circle.id,
+                        selectedList: _selectedList,
+                      );
+                    },
+                    icon: const Icon(Icons.auto_awesome_rounded),
                   ),
                   const SizedBox(width: 8),
                   IconButton.filled(
