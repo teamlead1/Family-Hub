@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/network/connectivity_providers.dart';
+import '../../../core/supabase/realtime_session_sync.dart';
 import '../../chats/domain/chat_message.dart';
 import '../../circle/domain/circle.dart';
 
@@ -210,8 +215,72 @@ class GeminiAssistantRepository {
   static const String _functionName = 'gemini-assistant';
   static const String _lockedFallbackText = '🔒 Encrypted message';
   static const int maxTranscriptMessages = 60;
+  static const Duration _requestTimeout = Duration(seconds: 45);
 
   final SupabaseClient _client;
+
+  /// Matches a Gemini-suggested [rawListName] case-insensitively against
+  /// [availableLists] (including common `Groceries` / `To-Dos` variants) so
+  /// tapping Add does not create near-duplicate checklist tabs.
+  static String normalizeListName(
+    String rawListName, {
+    Iterable<String> availableLists = const ['Groceries', 'To-Dos'],
+  }) {
+    final trimmed = rawListName.trim();
+    if (trimmed.isEmpty) return 'To-Dos';
+
+    final lower = trimmed.toLowerCase();
+    for (final existing in availableLists) {
+      if (existing.trim().toLowerCase() == lower) {
+        return existing.trim();
+      }
+    }
+
+    final compact = lower.replaceAll(RegExp(r'[\s_-]+'), '');
+    for (final existing in availableLists) {
+      final existingCompact =
+          existing.trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+      if (existingCompact == compact) {
+        return existing.trim();
+      }
+      if ((compact == 'todo' || compact == 'todos') &&
+          existingCompact == 'todos') {
+        return existing.trim();
+      }
+      if ((compact == 'grocery' || compact == 'groceries') &&
+          existingCompact == 'groceries') {
+        return existing.trim();
+      }
+    }
+
+    return trimmed;
+  }
+
+  /// Parses an error payload from [details] (which may be a Map or JSON String).
+  static ({String? error, String? code}) parseErrorDetails(Object? details) {
+    Map<String, dynamic>? map;
+    if (details is Map<String, dynamic>) {
+      map = details;
+    } else if (details is Map) {
+      map = Map<String, dynamic>.from(details);
+    } else if (details is String && details.trim().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(details);
+        if (decoded is Map) {
+          map = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+    if (map == null) return (error: null, code: null);
+    final err = map['error']?.toString().trim();
+    final msg = map['message']?.toString().trim();
+    return (
+      error: (err != null && err.isNotEmpty)
+          ? err
+          : ((msg != null && msg.isNotEmpty) ? msg : null),
+      code: map['code']?.toString().trim(),
+    );
+  }
 
   /// Converts decrypted [ChatMessage]s into concise [TranscriptEntry] items,
   /// filtering out undecryptable placeholders and empty payloads.
@@ -310,17 +379,25 @@ class GeminiAssistantRepository {
     required String circleId,
     required String selectedList,
     required String prompt,
+    List<String> existingItems = const [],
   }) async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) {
       throw const GeminiAssistantException('Enter a request or paste text first.');
     }
 
+    final cleanedExisting = existingItems
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .take(50)
+        .toList(growable: false);
+
     final envelope = await _invoke({
       'action': 'generate_list',
       'circleId': circleId,
       'selectedList': selectedList,
       'prompt': trimmed,
+      if (cleanedExisting.isNotEmpty) 'existingItems': cleanedExisting,
     });
 
     final data = _extractDataMap(envelope);
@@ -353,60 +430,111 @@ class GeminiAssistantRepository {
   }
 
   Future<Map<String, dynamic>> _invoke(Map<String, dynamic> body) async {
-    try {
-      final response = await _client.functions.invoke(
-        _functionName,
-        body: body,
-      );
-
-      final raw = response.data;
-      if (raw is Map<String, dynamic>) {
-        if (raw['error'] != null) {
-          throw GeminiAssistantException(
-            raw['error'].toString(),
-            isNotConfigured: raw['code'] == 'GEMINI_NOT_CONFIGURED',
-          );
-        }
-        return raw;
-      }
-      if (raw is Map) {
-        final mapped = Map<String, dynamic>.from(raw);
-        if (mapped['error'] != null) {
-          throw GeminiAssistantException(
-            mapped['error'].toString(),
-            isNotConfigured: mapped['code'] == 'GEMINI_NOT_CONFIGURED',
-          );
-        }
-        return mapped;
-      }
-
-      throw const GeminiAssistantException(
-        'Unexpected response format from Gemini assistant.',
-      );
-    } on FunctionException catch (e) {
-      final details = e.details;
-      if (details is Map) {
-        final code = details['code']?.toString();
-        final err = details['error']?.toString();
-        if (err != null && err.isNotEmpty) {
-          throw GeminiAssistantException(
-            err,
-            isNotConfigured:
-                code == 'GEMINI_NOT_CONFIGURED' || e.status == 503,
-          );
-        }
-      }
-      if (e.status == 404) {
-        throw const GeminiAssistantException(
-          'The gemini-assistant Edge Function is not deployed yet. See docs/GEMINI_SETUP.md.',
-          isNotConfigured: true,
-        );
-      }
-      throw GeminiAssistantException(
-        e.reasonPhrase ?? 'Gemini request failed (HTTP ${e.status}).',
-        isNotConfigured: e.status == 503,
-      );
+    final session = _client.auth.currentSession;
+    if (session != null && isSessionExpiringSoon(session)) {
+      await RealtimeSessionSync.refreshSessionAndSyncRealtime();
     }
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await _client.functions
+            .invoke(
+              _functionName,
+              body: body,
+            )
+            .timeout(_requestTimeout);
+
+        final raw = response.data;
+        if (raw is Map<String, dynamic>) {
+          if (raw['error'] != null) {
+            throw GeminiAssistantException(
+              raw['error'].toString(),
+              isNotConfigured: raw['code'] == 'GEMINI_NOT_CONFIGURED',
+            );
+          }
+          return raw;
+        }
+        if (raw is Map) {
+          final mapped = Map<String, dynamic>.from(raw);
+          if (mapped['error'] != null) {
+            throw GeminiAssistantException(
+              mapped['error'].toString(),
+              isNotConfigured: mapped['code'] == 'GEMINI_NOT_CONFIGURED',
+            );
+          }
+          return mapped;
+        }
+        if (raw is String && raw.trim().startsWith('{')) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            final mapped = Map<String, dynamic>.from(decoded);
+            if (mapped['error'] != null) {
+              throw GeminiAssistantException(
+                mapped['error'].toString(),
+                isNotConfigured: mapped['code'] == 'GEMINI_NOT_CONFIGURED',
+              );
+            }
+            return mapped;
+          }
+        }
+
+        throw const GeminiAssistantException(
+          'Unexpected response format from Gemini assistant.',
+        );
+      } on FunctionException catch (e) {
+        if (attempt == 0 && e.status == 401) {
+          await RealtimeSessionSync.refreshSessionAndSyncRealtime(force: true);
+          continue;
+        }
+
+        if (e is FunctionsFetchException ||
+            isOfflineError(e.details ?? e)) {
+          throw const GeminiAssistantException(
+            "You're offline. Try again when connected.",
+          );
+        }
+
+        final parsed = parseErrorDetails(e.details);
+        if (parsed.error != null && parsed.error!.isNotEmpty) {
+          throw GeminiAssistantException(
+            parsed.error!,
+            isNotConfigured:
+                parsed.code == 'GEMINI_NOT_CONFIGURED' || e.status == 503,
+          );
+        }
+        if (e.status == 404) {
+          throw const GeminiAssistantException(
+            'The gemini-assistant Edge Function is not deployed yet. See docs/GEMINI_SETUP.md.',
+            isNotConfigured: true,
+          );
+        }
+        if (e.status == 401) {
+          throw const GeminiAssistantException(
+            'Session expired. Please sign in again to use Gemini Assistant.',
+          );
+        }
+        throw GeminiAssistantException(
+          e.reasonPhrase ?? 'Gemini request failed (HTTP ${e.status}).',
+          isNotConfigured: e.status == 503,
+        );
+      } on TimeoutException {
+        throw const GeminiAssistantException(
+          'Gemini took too long to respond. Please try again.',
+        );
+      } catch (e) {
+        if (e is GeminiAssistantException) rethrow;
+        if (isOfflineError(e)) {
+          throw const GeminiAssistantException(
+            "You're offline. Try again when connected.",
+          );
+        }
+        rethrow;
+      }
+    }
+
+    throw const GeminiAssistantException(
+      'Session expired. Please sign in again to use Gemini Assistant.',
+    );
   }
 
   Map<String, dynamic> _extractDataMap(Map<String, dynamic> envelope) {

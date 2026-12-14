@@ -174,4 +174,64 @@ void main() {
       expect(askResult.suggestedReply, 'Sounds great, see everyone at 7!');
     });
   });
+
+  group('GeminiAssistantRepository helpers', () {
+    test('normalizeListName matches existing lists case-insensitively', () {
+      expect(
+        GeminiAssistantRepository.normalizeListName(
+          'groceries',
+          availableLists: ['Groceries', 'To-Dos', 'Road Trip'],
+        ),
+        'Groceries',
+      );
+      expect(
+        GeminiAssistantRepository.normalizeListName(
+          'to-do',
+          availableLists: ['Groceries', 'To-Dos'],
+        ),
+        'To-Dos',
+      );
+      expect(
+        GeminiAssistantRepository.normalizeListName(
+          'road trip',
+          availableLists: ['Groceries', 'To-Dos', 'Road Trip'],
+        ),
+        'Road Trip',
+      );
+      expect(
+        GeminiAssistantRepository.normalizeListName(
+          'Pharmacy',
+          availableLists: ['Groceries', 'To-Dos'],
+        ),
+        'Pharmacy',
+      );
+      expect(
+        GeminiAssistantRepository.normalizeListName(
+          '  ',
+          availableLists: ['Groceries', 'To-Dos'],
+        ),
+        'To-Dos',
+      );
+    });
+
+    test('parseErrorDetails parses Map and JSON string error payloads', () {
+      final fromMap = GeminiAssistantRepository.parseErrorDetails({
+        'code': 'GEMINI_NOT_CONFIGURED',
+        'error': 'Missing API key',
+      });
+      expect(fromMap.code, 'GEMINI_NOT_CONFIGURED');
+      expect(fromMap.error, 'Missing API key');
+
+      final fromJsonString = GeminiAssistantRepository.parseErrorDetails(
+        '{"code":"UNAUTHORIZED","message":"Invalid JWT"}',
+      );
+      expect(fromJsonString.code, 'UNAUTHORIZED');
+      expect(fromJsonString.error, 'Invalid JWT');
+
+      final fromPlainText =
+          GeminiAssistantRepository.parseErrorDetails('not json');
+      expect(fromPlainText.error, isNull);
+      expect(fromPlainText.code, isNull);
+    });
+  });
 }

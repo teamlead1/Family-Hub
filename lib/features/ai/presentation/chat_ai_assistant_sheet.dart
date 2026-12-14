@@ -75,15 +75,18 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
   ChatCatchUpResult? _catchUpResult;
   String? _summaryError;
   bool _summaryNeedsSetup = false;
+  List<String> _availableLists = const ['Groceries', 'To-Dos'];
 
   final Set<int> _addedItemIndices = {};
   final Set<int> _addingItemIndices = {};
+  bool _isAddingAll = false;
   bool _isPinning = false;
   bool _hasPinned = false;
 
   bool _isAsking = false;
   AskChatResult? _askResult;
   String? _askError;
+  bool _askNeedsSetup = false;
 
   @override
   void initState() {
@@ -118,6 +121,10 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
       _isLoadingSummary = true;
       _summaryError = null;
       _summaryNeedsSetup = false;
+      _addedItemIndices.clear();
+      _addingItemIndices.clear();
+      _isAddingAll = false;
+      _hasPinned = false;
     });
 
     try {
@@ -128,6 +135,7 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
         'To-Dos',
         if (existingItems != null) ...existingItems.map((i) => i.listName),
       }.toList(growable: false);
+      _availableLists = availableLists;
 
       final result = await ref
           .read(geminiAssistantRepositoryProvider)
@@ -159,8 +167,16 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
     }
   }
 
+  String _resolvedListName(SuggestedListItem item) {
+    return GeminiAssistantRepository.normalizeListName(
+      item.listName,
+      availableLists: _availableLists,
+    );
+  }
+
   Future<void> _addSuggestedItem(int index, SuggestedListItem item) async {
-    if (_addingItemIndices.contains(index) ||
+    if (_isAddingAll ||
+        _addingItemIndices.contains(index) ||
         _addedItemIndices.contains(index)) {
       return;
     }
@@ -169,7 +185,7 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
     try {
       await ref.read(listsRepositoryProvider).addItem(
             circleId: widget.circle.id,
-            listName: item.listName,
+            listName: _resolvedListName(item),
             label: item.label,
           );
       if (!mounted) return;
@@ -182,6 +198,61 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
       setState(() => _addingItemIndices.remove(index));
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not add item: $e')),
+      );
+    }
+  }
+
+  Future<void> _addAllSuggestedItems(List<SuggestedListItem> items) async {
+    if (_isAddingAll) return;
+    final pendingIndices = <int>[
+      for (var i = 0; i < items.length; i++)
+        if (!_addedItemIndices.contains(i) && !_addingItemIndices.contains(i))
+          i,
+    ];
+    if (pendingIndices.isEmpty) return;
+
+    HapticFeedback.lightImpact();
+    setState(() {
+      _isAddingAll = true;
+      _addingItemIndices.addAll(pendingIndices);
+    });
+
+    try {
+      final byList = <String, List<String>>{};
+      for (final idx in pendingIndices) {
+        final item = items[idx];
+        byList.putIfAbsent(_resolvedListName(item), () => []).add(item.label);
+      }
+
+      final repo = ref.read(listsRepositoryProvider);
+      for (final entry in byList.entries) {
+        await repo.addItems(
+          circleId: widget.circle.id,
+          listName: entry.key,
+          labels: entry.value,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _isAddingAll = false;
+        _addingItemIndices.removeAll(pendingIndices);
+        _addedItemIndices.addAll(pendingIndices);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Added ${pendingIndices.length} item${pendingIndices.length == 1 ? '' : 's'} to Shared Lists',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isAddingAll = false;
+        _addingItemIndices.removeAll(pendingIndices);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not add items: $e')),
       );
     }
   }
@@ -203,6 +274,9 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
         _isPinning = false;
         _hasPinned = true;
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Pinned "${note.title}" to Board')),
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _isPinning = false);
@@ -223,6 +297,7 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
     setState(() {
       _isAsking = true;
       _askError = null;
+      _askNeedsSetup = false;
     });
 
     try {
@@ -242,6 +317,7 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
       setState(() {
         _isAsking = false;
         _askError = e.message;
+        _askNeedsSetup = e.isNotConfigured;
       });
     } catch (e) {
       if (!mounted) return;
@@ -501,16 +577,39 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
         ],
         if (result.suggestedListItems.isNotEmpty) ...[
           const SizedBox(height: 16),
-          Text(
-            'Add to Shared Lists',
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Add to Shared Lists',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (result.suggestedListItems.length - _addedItemIndices.length >
+                  1)
+                TextButton.icon(
+                  onPressed: _isAddingAll
+                      ? null
+                      : () =>
+                          _addAllSuggestedItems(result.suggestedListItems),
+                  icon: _isAddingAll
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.playlist_add_check_rounded, size: 18),
+                  label: const Text('Add All'),
+                ),
+            ],
           ),
           const SizedBox(height: 8),
           ...result.suggestedListItems.asMap().entries.map((entry) {
             final idx = entry.key;
             final item = entry.value;
+            final targetList = _resolvedListName(item);
             final added = _addedItemIndices.contains(idx);
             final adding = _addingItemIndices.contains(idx);
             return Card(
@@ -521,7 +620,7 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
                   item.label,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-                subtitle: Text('List: ${item.listName}'),
+                subtitle: Text('List: $targetList'),
                 trailing: added
                     ? FilledButton.tonalIcon(
                         onPressed: null,
@@ -663,9 +762,34 @@ class _ChatAiAssistantSheetState extends ConsumerState<_ChatAiAssistantSheet> {
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
-              child: Text(
-                _askError!,
-                style: TextStyle(color: scheme.error),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_askNeedsSetup) ...[
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.settings_suggest_outlined,
+                          color: scheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Gemini Setup Required',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Text(
+                    _askError!,
+                    style: _askNeedsSetup
+                        ? null
+                        : TextStyle(color: scheme.error),
+                  ),
+                ],
               ),
             ),
           ),

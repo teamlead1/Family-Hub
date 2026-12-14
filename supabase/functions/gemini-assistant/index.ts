@@ -27,6 +27,7 @@ interface RequestPayload {
   prompt?: string;
   selectedList?: string;
   availableLists?: string[];
+  existingItems?: string[];
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -52,8 +53,39 @@ function formatTranscript(messages: ChatMessageInput[]): string {
     .join("\n");
 }
 
-function parseInteractionJson<T>(outputText: string | null | undefined): T {
-  const raw = (outputText ?? "").trim();
+function extractInteractionError(interaction: {
+  status?: string;
+  errors?: Array<{ message?: string }>;
+}): string | null {
+  if (interaction.errors && interaction.errors.length > 0) {
+    const joined = interaction.errors
+      .map((e) => (e?.message ?? "").trim())
+      .filter((m) => m.length > 0)
+      .join("; ");
+    if (joined) return joined;
+  }
+  if (interaction.status === "failed") {
+    return "Gemini interaction failed before returning a response.";
+  }
+  return null;
+}
+
+function parseInteractionJson<T>(interaction: {
+  status?: string;
+  errors?: Array<{ message?: string }>;
+  output_text?: string | null;
+}): T {
+  const interactionError = extractInteractionError(interaction);
+  if (interactionError) {
+    throw new Error(interactionError);
+  }
+  let raw = (interaction.output_text ?? "").trim();
+  if (raw.startsWith("```")) {
+    raw = raw
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/, "")
+      .trim();
+  }
   if (!raw) {
     throw new Error("Empty response from Gemini.");
   }
@@ -231,9 +263,7 @@ Deno.serve(async (req: Request) => {
         },
       });
 
-      const parsed = parseInteractionJson<Record<string, unknown>>(
-        interaction.output_text,
-      );
+      const parsed = parseInteractionJson<Record<string, unknown>>(interaction);
       return jsonResponse({ model: GEMINI_MODEL, data: parsed });
     }
 
@@ -245,6 +275,15 @@ Deno.serve(async (req: Request) => {
 
       const selectedList = (payload.selectedList ?? "Groceries").trim() ||
         "Groceries";
+      const existingItems = Array.isArray(payload.existingItems)
+        ? payload.existingItems
+          .map((item) => (typeof item === "string" ? item.trim() : ""))
+          .filter((item) => item.length > 0)
+          .slice(0, 50)
+        : [];
+      const existingContext = existingItems.length > 0
+        ? `\nAlready on ${selectedList} (avoid repeating unless specifically requested): ${existingItems.join(", ")}`
+        : "";
 
       const interaction = await ai.interactions.create({
         model: GEMINI_MODEL,
@@ -252,7 +291,7 @@ Deno.serve(async (req: Request) => {
         system_instruction:
           "You turn natural-language family plans, recipes, trip ideas, or pasted notes into clean, concise, actionable checklist items. Keep each item short (2-7 words) and avoid duplicates.",
         input:
-          `Target list: ${selectedList}\nUser request:\n${prompt.slice(0, 2000)}`,
+          `Target list: ${selectedList}${existingContext}\nUser request:\n${prompt.slice(0, 2000)}`,
         response_format: {
           type: "text",
           mime_type: "application/json",
@@ -274,9 +313,7 @@ Deno.serve(async (req: Request) => {
         },
       });
 
-      const parsed = parseInteractionJson<Record<string, unknown>>(
-        interaction.output_text,
-      );
+      const parsed = parseInteractionJson<Record<string, unknown>>(interaction);
       return jsonResponse({ model: GEMINI_MODEL, data: parsed });
     }
 
@@ -318,9 +355,7 @@ Deno.serve(async (req: Request) => {
         },
       });
 
-      const parsed = parseInteractionJson<Record<string, unknown>>(
-        interaction.output_text,
-      );
+      const parsed = parseInteractionJson<Record<string, unknown>>(interaction);
       return jsonResponse({ model: GEMINI_MODEL, data: parsed });
     }
 

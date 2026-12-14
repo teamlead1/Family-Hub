@@ -12,6 +12,7 @@ Future<void> showSmartListSheet(
   BuildContext context, {
   required String circleId,
   required String selectedList,
+  List<String> existingItems = const [],
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -21,6 +22,7 @@ Future<void> showSmartListSheet(
     builder: (_) => _SmartListSheet(
       circleId: circleId,
       selectedList: selectedList,
+      existingItems: existingItems,
     ),
   );
 }
@@ -29,10 +31,12 @@ class _SmartListSheet extends ConsumerStatefulWidget {
   const _SmartListSheet({
     required this.circleId,
     required this.selectedList,
+    this.existingItems = const [],
   });
 
   final String circleId;
   final String selectedList;
+  final List<String> existingItems;
 
   @override
   ConsumerState<_SmartListSheet> createState() => _SmartListSheetState();
@@ -50,6 +54,7 @@ class _SmartListSheetState extends ConsumerState<_SmartListSheet> {
   bool _isGenerating = false;
   bool _isSaving = false;
   String? _error;
+  bool _needsSetup = false;
   SmartListResult? _result;
   final Set<int> _selectedIndices = {};
 
@@ -70,6 +75,7 @@ class _SmartListSheetState extends ConsumerState<_SmartListSheet> {
     setState(() {
       _isGenerating = true;
       _error = null;
+      _needsSetup = false;
     });
 
     try {
@@ -78,6 +84,7 @@ class _SmartListSheetState extends ConsumerState<_SmartListSheet> {
                 circleId: widget.circleId,
                 selectedList: widget.selectedList,
                 prompt: prompt,
+                existingItems: widget.existingItems,
               );
       if (!mounted) return;
       setState(() {
@@ -92,6 +99,7 @@ class _SmartListSheetState extends ConsumerState<_SmartListSheet> {
       setState(() {
         _isGenerating = false;
         _error = e.message;
+        _needsSetup = e.isNotConfigured;
       });
     } catch (e) {
       if (!mounted) return;
@@ -115,13 +123,11 @@ class _SmartListSheetState extends ConsumerState<_SmartListSheet> {
         for (var i = 0; i < result.items.length; i++)
           if (_selectedIndices.contains(i)) result.items[i],
       ];
-      for (final label in chosen) {
-        await repo.addItem(
-          circleId: widget.circleId,
-          listName: widget.selectedList,
-          label: label,
-        );
-      }
+      await repo.addItems(
+        circleId: widget.circleId,
+        listName: widget.selectedList,
+        labels: chosen,
+      );
       if (!mounted) return;
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -249,9 +255,34 @@ class _SmartListSheetState extends ConsumerState<_SmartListSheet> {
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(14),
-                        child: Text(
-                          _error!,
-                          style: TextStyle(color: scheme.error),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (_needsSetup) ...[
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.settings_suggest_outlined,
+                                    color: scheme.error,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Gemini Setup Required',
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            Text(
+                              _error!,
+                              style: _needsSetup
+                                  ? null
+                                  : TextStyle(color: scheme.error),
+                            ),
+                          ],
                         ),
                       ),
                     ),

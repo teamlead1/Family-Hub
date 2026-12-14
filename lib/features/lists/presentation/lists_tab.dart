@@ -310,6 +310,9 @@ class _ListsTabState extends ConsumerState<ListsTab> {
                         context,
                         circleId: widget.circle.id,
                         selectedList: _selectedList,
+                        existingItems: visibleItems
+                            .map((i) => i.label)
+                            .toList(growable: false),
                       );
                     },
                     icon: const Icon(Icons.auto_awesome_rounded),

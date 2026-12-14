@@ -22,17 +22,36 @@ class ListsRepository {
     required String listName,
     required String label,
   }) async {
-    final userId = _client.auth.currentUser?.id;
-    final trimmed = label.trim();
-    if (trimmed.isEmpty) return;
+    await addItems(
+      circleId: circleId,
+      listName: listName,
+      labels: [label],
+    );
+  }
 
-    await _client.from('list_items').insert({
-      'circle_id': circleId,
-      'list_name': listName.trim().isEmpty ? 'Groceries' : listName.trim(),
-      'label': trimmed,
-      'is_checked': false,
-      'updated_by': userId,
-    });
+  /// Inserts multiple checklist [labels] into [listName] in a single batch.
+  Future<void> addItems({
+    required String circleId,
+    required String listName,
+    required Iterable<String> labels,
+  }) async {
+    final userId = _client.auth.currentUser?.id;
+    final normalizedList =
+        listName.trim().isEmpty ? 'Groceries' : listName.trim();
+    final rows = [
+      for (final raw in labels)
+        if (raw.trim().isNotEmpty)
+          {
+            'circle_id': circleId,
+            'list_name': normalizedList,
+            'label': raw.trim(),
+            'is_checked': false,
+            'updated_by': userId,
+          },
+    ];
+    if (rows.isEmpty) return;
+
+    await _client.from('list_items').insert(rows);
   }
 
   Future<void> toggleItem({

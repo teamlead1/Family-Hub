@@ -26,8 +26,8 @@ supabase link --project-ref lroziabydnvjfpyfabaw
 # 2. Set the Gemini API key secret
 supabase secrets set GEMINI_API_KEY="your-gemini-api-key-here"
 
-# 3. Deploy the Edge Function (JWT verification stays enabled)
-supabase functions deploy gemini-assistant
+# 3. Deploy the Edge Function (auth & circle membership are verified inside the function)
+supabase functions deploy gemini-assistant --no-verify-jwt
 ```
 
 ---

@@ -1923,6 +1923,9 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                 memberMap: memberMap,
                 currentUserId: currentUserId,
                 onUseReply: (draft) {
+                  if (_showEmojiPicker) {
+                    setState(() => _showEmojiPicker = false);
+                  }
                   _messageController.text = draft;
                   _messageController.selection = TextSelection.fromPosition(
                     TextPosition(offset: draft.length),

@@ -1,0 +1,12 @@
+# Edge Functions use explicit verification:
+# - send-push / send-call-push authenticate via x-webhook-secret.
+# - gemini-assistant verifies the user's ES256 Supabase Auth JWT via
+#   supabase.auth.getUser(token) and checks public.circle_members inside the function.
+[functions.send-push]
+verify_jwt = false
+
+[functions.send-call-push]
+verify_jwt = false
+
+[functions.gemini-assistant]
+verify_jwt = false
