@@ -57,6 +57,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       repository: ref.read(callRepositoryProvider),
       currentUserId: currentUserId,
       callType: widget.callType,
+      peerName: widget.peerName,
     );
     _controller = controller;
     controller.addListener(_onControllerChanged);
@@ -112,6 +113,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
   }
 
   String _statusLabel(CallController c) {
+    if (c.isReconnecting && c.phase == CallPhase.connected) {
+      return '${c.formattedDuration} · Reconnecting...';
+    }
     return switch (c.phase) {
       CallPhase.initializing => 'Starting...',
       CallPhase.ringing => 'Ringing...',
@@ -122,6 +126,25 @@ class _CallScreenState extends ConsumerState<CallScreen>
       CallPhase.ended => 'Call ended',
       CallPhase.error => 'Call failed',
     };
+  }
+
+  Widget? _buildNetworkBadge(CallController c) {
+    if (c.isReconnecting) {
+      return _NetworkStatusPill(
+        icon: Icons.sync_rounded,
+        label: 'Reconnecting',
+        color: const Color(0xFFF59E0B),
+      );
+    }
+    if (c.phase == CallPhase.connected &&
+        c.networkQuality == CallNetworkQuality.poor) {
+      return _NetworkStatusPill(
+        icon: Icons.signal_cellular_alt_1_bar_rounded,
+        label: 'Weak network',
+        color: const Color(0xFFF59E0B),
+      );
+    }
+    return null;
   }
 
   @override
@@ -237,6 +260,10 @@ class _CallScreenState extends ConsumerState<CallScreen>
                       ],
                     ),
                   ),
+                  if (_buildNetworkBadge(c) case final badge?) ...[
+                    const SizedBox(width: 8),
+                    badge,
+                  ],
                 ],
               ),
             ),
@@ -340,6 +367,10 @@ class _CallScreenState extends ConsumerState<CallScreen>
                   color: Colors.white.withValues(alpha: 0.78),
                 ),
               ),
+              if (_buildNetworkBadge(c) case final badge?) ...[
+                const SizedBox(height: 12),
+                badge,
+              ],
             ],
           ),
         ),
@@ -467,6 +498,44 @@ class _CallControlButton extends StatelessWidget {
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: Colors.white.withValues(alpha: 0.85),
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NetworkStatusPill extends StatelessWidget {
+  const _NetworkStatusPill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.2),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: color,
+                  fontWeight: FontWeight.w700,
                 ),
           ),
         ],

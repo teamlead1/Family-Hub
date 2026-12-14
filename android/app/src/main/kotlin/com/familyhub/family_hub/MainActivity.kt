@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -19,6 +20,7 @@ class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val SECURITY_CHANNEL = "com.familyhub.family_hub/security"
         private const val SHARE_CHANNEL = "com.familyhub.family_hub/share_intent"
+        private const val CALL_SERVICE_CHANNEL = "com.familyhub.family_hub/call_service"
     }
 
     private var shareChannel: MethodChannel? = null
@@ -71,6 +73,54 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "clearInitialShare" -> {
                     pendingColdStartShare = null
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CALL_SERVICE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startCallService", "updateCallService" -> {
+                    val isUpdateOnly = call.method == "updateCallService"
+                    if (isUpdateOnly && !CallForegroundService.isRunning) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    val peerName = call.argument<String>("peerName") ?: "Family Member"
+                    val isVideo = call.argument<Boolean>("isVideo") ?: false
+                    val statusText = call.argument<String>("statusText") ?: ""
+                    val serviceIntent = Intent(this, CallForegroundService::class.java).apply {
+                        action = CallForegroundService.ACTION_START_OR_UPDATE
+                        putExtra(CallForegroundService.EXTRA_PEER_NAME, peerName)
+                        putExtra(CallForegroundService.EXTRA_IS_VIDEO, isVideo)
+                        putExtra(CallForegroundService.EXTRA_STATUS_TEXT, statusText)
+                    }
+                    try {
+                        ContextCompat.startForegroundService(this, serviceIntent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "stopCallService" -> {
+                    try {
+                        stopService(Intent(this, CallForegroundService::class.java))
+                    } catch (_: Exception) {
+                        // Ignore if service was not running.
+                    }
+                    result.success(true)
+                }
+                "setKeepScreenOn" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    if (enabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
                     result.success(true)
                 }
                 else -> result.notImplemented()

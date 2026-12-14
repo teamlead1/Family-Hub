@@ -1,6 +1,41 @@
+import 'dart:async';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/supabase/realtime_session_sync.dart';
 import '../domain/call_session.dart';
+
+/// Instant Supabase Realtime Broadcast transport for low-latency ICE candidates,
+/// ICE-restart renegotiation offers/answers, and immediate hangup notices.
+class CallSignalChannel {
+  CallSignalChannel({
+    required this.channel,
+    required this.currentUserId,
+  });
+
+  final RealtimeChannel channel;
+  final String currentUserId;
+  bool _isSubscribed = false;
+
+  void markSubscribed(bool subscribed) {
+    _isSubscribed = subscribed;
+  }
+
+  Future<void> send(String event, Map<String, dynamic> payload) async {
+    if (!_isSubscribed) return;
+    try {
+      await channel.sendBroadcastMessage(
+        event: event,
+        payload: {
+          ...payload,
+          'sender_id': currentUserId,
+        },
+      );
+    } catch (_) {
+      // Broadcast is best-effort alongside Postgres fallback.
+    }
+  }
+}
 
 /// Manages WebRTC call signaling via Supabase PostgreSQL & Realtime.
 class CallRepository {
@@ -73,11 +108,82 @@ class CallRepository {
     final senderId = _client.auth.currentUser?.id;
     if (senderId == null) return;
 
-    await _client.from('call_ice_candidates').insert({
-      'call_id': callId,
-      'sender_id': senderId,
-      'candidate': candidate,
-    });
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await _client.from('call_ice_candidates').insert({
+          'call_id': callId,
+          'sender_id': senderId,
+          'candidate': candidate,
+        });
+        return;
+      } catch (e) {
+        if (attempt == 0 && isJwtOrRealtimeAuthError(e)) {
+          await RealtimeSessionSync.refreshSessionAndSyncRealtime(force: true);
+          continue;
+        }
+        if (attempt == 1) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    }
+  }
+
+  /// Opens a dedicated low-latency Realtime Broadcast channel for [callId]
+  /// carrying instant ICE candidates, ICE-restart offers/answers, and hangups.
+  CallSignalChannel subscribeToCallBroadcast({
+    required String callId,
+    required String currentUserId,
+    void Function(Map<String, dynamic> candidate)? onIceCandidate,
+    void Function(Map<String, dynamic> offer)? onRenegotiateOffer,
+    void Function(Map<String, dynamic> answer)? onRenegotiateAnswer,
+    void Function(String status)? onHangup,
+  }) {
+    final channel = _client.channel('call_signal_$callId');
+    final wrapper = CallSignalChannel(
+      channel: channel,
+      currentUserId: currentUserId,
+    );
+
+    bool isFromRemote(Map<String, dynamic> payload) =>
+        payload['sender_id'] != currentUserId;
+
+    channel
+        .onBroadcast(
+          event: 'ice',
+          callback: (payload) {
+            if (!isFromRemote(payload)) return;
+            final raw = payload['candidate'];
+            if (raw is Map) {
+              onIceCandidate?.call(Map<String, dynamic>.from(raw));
+            }
+          },
+        )
+        .onBroadcast(
+          event: 'renegotiate_offer',
+          callback: (payload) {
+            if (!isFromRemote(payload)) return;
+            onRenegotiateOffer?.call(payload);
+          },
+        )
+        .onBroadcast(
+          event: 'renegotiate_answer',
+          callback: (payload) {
+            if (!isFromRemote(payload)) return;
+            onRenegotiateAnswer?.call(payload);
+          },
+        )
+        .onBroadcast(
+          event: 'hangup',
+          callback: (payload) {
+            if (!isFromRemote(payload)) return;
+            final status = (payload['status'] as String?)?.trim() ?? 'ended';
+            onHangup?.call(status);
+          },
+        )
+        .subscribe((status, [error]) {
+          wrapper.markSubscribed(status == RealtimeSubscribeStatus.subscribed);
+        });
+
+    return wrapper;
   }
 
   Future<CallSession?> getCallById(String callId) async {

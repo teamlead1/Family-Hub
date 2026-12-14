@@ -35,6 +35,21 @@ class Env {
 
   static String get turnUrl => (dotenv.env['TURN_URL'] ?? '').trim();
 
+  /// Parses one or more comma/semicolon-separated TURN URLs from [raw] (or
+  /// `Env.turnUrl` when omitted) so UDP, TCP, and TLS-443 relays can all be
+  /// configured together.
+  static List<String> parseTurnUrls([String? raw]) {
+    final source = raw ?? turnUrl;
+    if (source.trim().isEmpty) return const [];
+    return source
+        .split(RegExp(r'[,;\s]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  static List<String> get turnUrls => parseTurnUrls();
+
   static String get turnUsername => (dotenv.env['TURN_USERNAME'] ?? '').trim();
 
   static String get turnCredential =>
